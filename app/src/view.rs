@@ -175,11 +175,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             row()
                 .w_full()
                 .grow(1.0)
+                .min_h(0.0)
                 .gap(18.0)
                 .child(
                     col()
                         .w(320.0)
                         .h_full()
+                        .min_h(0.0)
                         .child(list.scroll(ScrollSpec::default()).shrink().min_h(0.0)),
                 )
                 .child(pane),
@@ -208,7 +210,7 @@ fn status_text(s: &State, t: tok::Theme) -> El {
 
 /// 素材库里选中项的预览。
 fn library_pane(s: &State, t: tok::Theme) -> El {
-    let mut pane = col().key("preview-pane").grow(1.0).h_full().center().gap(12.0);
+    let mut pane = col().key("preview-pane").grow(1.0).h_full().min_h(0.0).center().gap(12.0);
     match s.assets.get(s.selected) {
         Some(asset) => {
             pane = pane
@@ -226,13 +228,53 @@ fn library_pane(s: &State, t: tok::Theme) -> El {
                     text(asset.path.display().to_string())
                         .font(type_::LABEL)
                         .color(t.text_secondary),
-                );
+                )
+                .child(animation_chips(asset, t));
         }
         None => {
             pane = pane.child(text("还没有素材，输入描述点「生成」").color(t.text_secondary));
         }
     }
     pane
+}
+
+/// 动效选择：静态 / 浮动 / 呼吸 / 闪烁。写进素材旁边的 `.anim`。
+fn animation_chips(asset: &crate::Asset, t: tok::Theme) -> El {
+    let current = asset.animation.map(|(motion, _)| motion);
+    let mut chips = row().key("animation").gap(6.0).center_y().child(
+        text("动效")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+    );
+    let options: [(&str, Option<core::Motion>); 4] = [
+        ("无", None),
+        ("浮动", Some(core::Motion::Bob)),
+        ("呼吸", Some(core::Motion::Pulse)),
+        ("闪烁", Some(core::Motion::Flicker)),
+    ];
+    for (label, motion) in options {
+        let active = current == motion;
+        let key = format!("anim-{}", motion.map(core::Motion::as_str).unwrap_or("none"));
+        chips = chips.child(
+            el()
+                .key(key)
+                .h(24.0)
+                .px(10.0)
+                .center()
+                .radius(6.0)
+                .role("button")
+                .focusable(true)
+                .label(label)
+                .fill(if active { t.control_off } else { t.bg })
+                .child(
+                    text(label)
+                        .font(type_::LABEL)
+                        .color(if active { t.text } else { t.text_secondary }),
+                )
+                .on_press(move |s: &mut State| crate::set_animation(s, motion)),
+        );
+    }
+    chips
 }
 
 /// 刚生成的候选：点选一张，再保存进素材库。

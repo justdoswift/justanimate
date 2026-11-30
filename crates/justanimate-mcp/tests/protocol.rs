@@ -134,14 +134,22 @@ fn export_godot_writes_an_atlas_from_the_library() {
 
     let mut server = Server::start(&dir);
     server.handshake();
-    let report = server.call(3, "export_godot", json!({ "target": target.to_string_lossy() }));
-    assert!(report.contains("导出 2 张"), "{report}");
+    // 先给水罐加个动效，导出时应该变成 SpriteFrames
+    let sprite = dir.join("a_rusty_water_can_64.png");
+    let animated = server.call(3, "set_animation", json!({ "sprite": sprite.to_string_lossy(), "motion": "bob" }));
+    assert!(animated.contains("已设为 bob"), "{animated}");
+
+    let report = server.call(4, "export_godot", json!({ "target": target.to_string_lossy() }));
+    assert!(report.contains("导出 2 个素材（1 个带动效）"), "{report}");
 
     let out = target.join("justanimate");
     assert!(out.join("atlas.png").exists(), "atlas 要写出来");
     assert!(out.join("atlas.png.import").exists());
     let tres = std::fs::read_to_string(out.join("items/a_rusty_water_can_64.tres")).unwrap();
-    assert!(tres.contains("region = Rect2(0, 0, 64, 64)"), "{tres}");
+    assert!(tres.contains("type=\"SpriteFrames\""), "带动效的要是 SpriteFrames：{tres}");
+    assert_eq!(tres.matches("SubResource(\"AtlasTexture_").count(), 4, "默认 4 帧");
+    let still = std::fs::read_to_string(out.join("items/a_wooden_supply_crate_64.tres")).unwrap();
+    assert!(still.contains("type=\"AtlasTexture\""), "静态的还是 AtlasTexture：{still}");
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&target);

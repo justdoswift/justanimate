@@ -6,7 +6,7 @@ use image::RgbaImage;
 
 pub use image;
 pub use justanimate_engine::ComfyClient;
-pub use justanimate_pixel::{Metrics, score};
+pub use justanimate_pixel::{DEFAULT_FRAMES, Metrics, Motion, animate, score};
 
 /// 生成时的画布边长
 pub const GEN_SIZE: u32 = 512;
@@ -39,6 +39,44 @@ pub struct BatchOutcome {
     pub saved: Option<PathBuf>,
     pub score: f32,
     pub error: Option<String>,
+}
+
+/// 素材的动效配置存在旁边的 `<sprite>.anim` 里，内容是 `bob 4`。
+pub fn anim_sidecar(sprite: &Path) -> PathBuf {
+    sprite.with_extension("anim")
+}
+
+/// 读 `<sprite>.anim`。没有或读不懂就是静态素材。
+pub fn read_animation(sprite: &Path) -> Option<(Motion, u32)> {
+    let text = std::fs::read_to_string(anim_sidecar(sprite)).ok()?;
+    let mut parts = text.split_whitespace();
+    let motion = Motion::parse(parts.next()?)?;
+    let frames = parts.next().and_then(|n| n.parse().ok()).unwrap_or(DEFAULT_FRAMES);
+    Some((motion, frames.clamp(2, 16)))
+}
+
+/// 写（或删除）动效配置。`motion` 为 None 表示恢复静态。
+pub fn write_animation(sprite: &Path, motion: Option<Motion>, frames: u32) -> Result<(), String> {
+    let path = anim_sidecar(sprite);
+    match motion {
+        Some(motion) => {
+            let text = format!("{} {}\n", motion.as_str(), frames.clamp(2, 16));
+            std::fs::write(&path, text).map_err(|e| format!("写 {} 失败：{e}", path.display()))
+        }
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("删 {} 失败：{e}", path.display())),
+        },
+    }
+}
+
+/// 按配置生成循环帧；静态素材只有一帧。
+pub fn frames_of(sprite: &RgbaImage, animation: Option<(Motion, u32)>) -> Vec<RgbaImage> {
+    match animation {
+        Some((motion, count)) => animate(sprite, motion, count),
+        None => vec![sprite.clone()],
+    }
 }
 
 /// 把一张原图变成指定边长的成品 sprite。
@@ -203,6 +241,25 @@ mod tests {
         assert_eq!(found[1].size, 32);
         assert_eq!(found[2].name, "b thing");
         assert_eq!(found[2].size, 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn animation_sidecar_round_trip() {
+        let dir = std::env::temp_dir().join(format!("justanimate-core-anim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sprite = save(&dir, "a_lantern", 64, &image::RgbaImage::new(64, 64)).unwrap();
+
+        assert_eq!(read_animation(&sprite), None, "默认是静态");
+        write_animation(&sprite, Some(Motion::Flicker), 6).unwrap();
+        assert_eq!(read_animation(&sprite), Some((Motion::Flicker, 6)));
+        assert!(anim_sidecar(&sprite).exists());
+
+        write_animation(&sprite, None, 0).unwrap();
+        assert_eq!(read_animation(&sprite), None, "删掉边车就回到静态");
+        write_animation(&sprite, None, 0).unwrap(); // 重复删除不该报错
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

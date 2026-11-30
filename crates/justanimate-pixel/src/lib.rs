@@ -2,6 +2,7 @@
 //!
 //! 与 `scripts/pixelate.py` 逐步对应，便于对照验证。
 
+mod animate;
 mod ops;
 mod palette;
 mod vision;
@@ -12,6 +13,7 @@ pub use ops::{
     FRAME_CROP, box_resize, cutout, frame_crop, keep_largest, label_components, median3_rgb,
     quantize_rgb, strip_panel, trim,
 };
+pub use animate::{DEFAULT_FRAMES, Motion, animate};
 pub use palette::ENDESGA_32;
 pub use vision::vision_mask;
 

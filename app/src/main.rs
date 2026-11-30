@@ -20,6 +20,8 @@ pub struct Asset {
     pub pixels: Pixels,
     /// sprite 边长（像素）
     pub size: u32,
+    /// 动效配置，来自旁边的 `.anim`
+    pub animation: Option<(core::Motion, u32)>,
 }
 
 /// 一张刚生成的候选：原始 sprite（存盘用）+ 显示句柄 + 打分。
@@ -129,7 +131,8 @@ fn load_assets(dir: &Path) -> Vec<Asset> {
             let (w, h) = img.dimensions();
             let pixels = Pixels::new();
             pixels.set(w, h, img.into_raw());
-            Some(Asset { name: sprite.name, path: sprite.path, pixels, size: sprite.size })
+            let animation = core::read_animation(&sprite.path);
+            Some(Asset { name: sprite.name, path: sprite.path, pixels, size: sprite.size, animation })
         })
         .collect()
 }
@@ -274,7 +277,24 @@ fn godot_dir(dir: &Path) -> PathBuf {
     dir.parent().unwrap_or(Path::new(".")).join("godot")
 }
 
-/// 把素材库整个导出成 atlas + .import + 每张一个 AtlasTexture。
+/// 给选中的素材设置动效（None 表示恢复静态）。
+pub fn set_animation(s: &mut State, motion: Option<core::Motion>) {
+    let Some(asset) = s.assets.get(s.selected) else { return };
+    let path = asset.path.clone();
+    match core::write_animation(&path, motion, core::DEFAULT_FRAMES) {
+        Ok(()) => {
+            s.assets = load_assets(&s.dir);
+            s.selected = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            s.status = Status::Done(match motion {
+                Some(motion) => format!("已设置动效：{}", motion.as_str()),
+                None => "已恢复静态".to_string(),
+            });
+        }
+        Err(err) => s.status = Status::Error(err),
+    }
+}
+
+/// 把素材库整个导出成 atlas + .import + 每张一个资源。
 pub fn export_to_godot(s: &mut State) {
     if s.assets.is_empty() {
         s.status = Status::Error("还没有素材可导出".to_string());
@@ -286,15 +306,17 @@ pub fn export_to_godot(s: &mut State) {
         .filter_map(|asset| {
             let image = image::open(&asset.path).ok()?.to_rgba8();
             let name = format!("{}_{}", core::slug_of(&asset.path), asset.size);
-            Some(justanimate_export::Item { name, image })
+            let frames = core::frames_of(&image, asset.animation);
+            Some(justanimate_export::Item { name, frames })
         })
         .collect();
 
     match justanimate_export::write_project(&godot_dir(&s.dir), &items) {
         Ok(out) => {
             s.status = Status::Done(format!(
-                "已导出 {} 张到 {}（{}×{}）",
+                "已导出 {} 个素材（{} 个带动效）到 {}（{}×{}）",
                 out.resources.len(),
+                out.animated,
                 out.dir.display(),
                 out.width,
                 out.height
@@ -392,6 +414,7 @@ mod tests {
         assert_eq!(state.assets.len(), 2);
         assert_eq!(state.assets[0].name, "a rusty water can");
         assert_eq!(state.assets[0].size, 64);
+        assert_eq!(state.assets[0].animation, None, "默认没有动效");
 
         let mut rt = Runtime::new(state, view::view, (900.0, 660.0), Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
@@ -424,6 +447,27 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert_eq!(rt.state.size, 32);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn animation_chip_writes_the_sidecar() {
+        let dir = temp_dir("anim");
+        write_sprite(&dir, "a_lantern_64.png", 64, [9, 9, 9, 255]);
+
+        let mut rt = Runtime::new(State::load(&dir), view::view, (900.0, 660.0), Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        assert_eq!(rt.state.assets[0].animation, None);
+
+        let (x, y) = rt.find("anim-bob").expect("动效按钮要在布局里");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.assets[0].animation, Some((core::Motion::Bob, core::DEFAULT_FRAMES)));
+        assert!(dir.join("a_lantern_64.anim").exists(), "要写出边车文件");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

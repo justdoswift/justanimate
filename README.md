@@ -67,6 +67,24 @@ amp mcp add justanimate --env JUSTANIMATE_SPRITES=$PWD/output/sprites -- $PWD/ta
 3. **一次出 4 个候选再打分。** SDXL 经常无视“单个物件”的提示词出整张网格；Vision 返回的
    实例数是判断网格的硬信号，配合包围盒占比把网格和多物件压下去，人（或 AI）再从候选里挑。
 
+## 动效
+
+选中素材，点「动效」里的 **浮动 / 呼吸 / 闪烁**，就会在旁边写一个 `.anim` 文件（例如 `flicker 4`），
+导出时自动变成 Godot 的 `SpriteFrames`（AnimatedSprite2D 直接挂）。
+
+![动效](docs/animation.png)
+
+这里**不是**再让模型生成一遍帧——扩散模型出多帧之间的一致性靠不住，腿会乱、颜色会跳。
+做法是拿同一张 sprite 做确定性形变：
+
+| 动效 | 做什么 | 适合 |
+|---|---|---|
+| `bob` | 上下平移（幅度随尺寸，64px 浮动 2px） | 角色待机 |
+| `pulse` | 呼吸缩放 ±8% | 拾取物、可交互提示 |
+| `flicker` | 亮度 1.0 → 0.8 → 0.6 → 0.8 循环 | 火光、灯光、能量 |
+
+第 0 帧就是原图，所以循环接得上，静态预览也不会跳。
+
 ## Godot 产物
 
 界面右上点「导出到 Godot」（写进 `output/godot/`），或让 AI 调 MCP 的 `export_godot`。
@@ -80,7 +98,7 @@ JUSTANIMATE_GODOT=/path/to/godot-project   # 界面和 MCP 都认这个变量
 <project>/justanimate/
   atlas.png            全部素材按网格排好
   atlas.png.import     无损、不生成 mipmap、不动 alpha 边缘
-  items/<slug>.tres    每张一个 AtlasTexture，region 指到 atlas 里
+  items/<slug>_<size>.tres   静态是 AtlasTexture，带动效的是 SpriteFrames
 ```
 
 `.import` 只写像素画需要的参数，`uid` / `path` / `dest_files` 交给 Godot 首次扫描补全
@@ -106,7 +124,8 @@ PLAN.md                设计与取舍
 
 - 自动打分只认得出“网格 / 多物件”，认不出“物件后面多了一块底板”——单张生成时人挑一下；
   批量是自动取最优，遇到底板需要回头单独重跑。
-- 只做单物件静图：没有动画帧、没有 tileset、没有 UI 九宫格。
+- 动效只有程序化形变，**做不了走路/攻击这类真正的逐帧动画**——那需要手工画帧，或者一个能保持帧间一致性的模型。
+- 只做单物件：没有 tileset（无缝拼接）、没有 UI 九宫格、没有场景背景。
 - 32×32 对细节多的物件偏小，64×64 更稳。
 - 只处理静态单物件：没有动画、没有 Aseprite 往返、没有批量队列。
 - ComfyUI 是外部依赖，本项目不启动它。

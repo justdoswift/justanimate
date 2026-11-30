@@ -86,7 +86,8 @@ trait Engine { fn generate(&self, spec: &AssetSpec) -> Result<Image>; }
 - `crates/justanimate-export`：把素材库打成 `atlas.png` + `.import` + 每张一个 `AtlasTexture`（`.tres`），界面右上「导出到 Godot」一键写盘。`.import` 只写像素画需要的参数，其余由 Godot 首次导入补全（已用 Godot 4.7 实测：导入无警告、纹理像素与源文件完全一致）。
 - `crates/justanimate-core`：流水线编排（出候选、素材库扫描、slug），界面和 MCP 共用。
 - `crates/justanimate-mcp`：MCP 服务器（stdio），五个工具 `generate_sprite` / `generate_batch` / `save_sprite` / `list_sprites` / `export_godot`，AI 不用开界面就能用。
-- 尚未开始：批量队列、候选的参数面板。
+- 动效：`bob` / `pulse` / `flicker` 三种确定性形变，配置写在素材旁的 `.anim`，导出成 Godot `SpriteFrames`。
+- 尚未开始：真正的逐帧动画（走路/攻击）、tileset、UI 九宫格、候选的参数面板。
 - 根 `Cargo.toml` 是 workspace，`exclude = ["app"]`——`app/` 保持 `rune new` 的独立包，`rune` 工具链照旧可用。
 
 ## 风险

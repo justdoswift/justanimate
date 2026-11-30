@@ -1,0 +1,109 @@
+# justanimate
+
+本地、免费、agent 可驱动的像素游戏素材生产线。一条描述进，一张能直接放进 Godot 的 sprite 出。
+
+*Local, free, agent-driven pixel art asset pipeline for game development.*
+
+![界面](docs/screenshot.png)
+
+## 它解决什么
+
+用 ComfyUI 生成像素素材，最后 200 米最烦：背景抠不干净、缩到 32px 糊成一团、色板花掉、
+导进引擎还要手摆图集。这个项目把那 200 米自动化：
+
+```
+描述 → ComfyUI 出图 → 抠图 → 裁切 → 面积平均缩放 → 色板量化 → 32/64px png
+                                                              ↓
+                                              Godot: atlas.png + .import + AtlasTexture
+```
+
+## 三个入口
+
+| 入口 | 用途 |
+|---|---|
+| `ja-pixel`（CLI） | 把任意一张图变成 sprite：`ja-pixel output/x.png --sizes 32,64` |
+| `app/`（Rune 界面） | 素材列表 + 预览 + 一键生成 + 导出 Godot |
+| `justanimate-mcp`（MCP 服务器） | 让 AI 不打开界面直接生成、挑选、存库、导出 |
+
+MCP 工具：`generate_sprite`（出 N 个候选，返回图片和分数）、`save_sprite`、`list_sprites`、`export_godot`。
+
+![候选](docs/candidates.png)
+
+## 快速开始
+
+前置：macOS（抠图用系统 Vision）、[ComfyUI](https://github.com/comfyanonymous/ComfyUI) 带
+SDXL base 1.0 和 [pixel-art-xl](https://huggingface.co/nerijs/pixel-art-xl) LoRA、Rust、[uv](https://docs.astral.sh/uv/)。
+
+```sh
+# 1. 确认 ComfyUI 在跑
+curl -s http://127.0.0.1:8188/system_stats | head -c 60
+
+# 2. 打开界面：输入描述点「生成」，出 4 个候选，点选一张保存
+cargo run --manifest-path app/Cargo.toml
+
+# 3. 已经有图了？直接跑后处理
+cargo run -p justanimate-pixel --bin ja-pixel -- output/x.png --sizes 32,64
+
+# 4. 或者让 AI 用（MCP 服务器，见 crates/justanimate-mcp/README.md）
+amp mcp add justanimate --env JUSTANIMATE_SPRITES=$PWD/output/sprites -- $PWD/target/debug/justanimate-mcp
+```
+
+`scripts/` 里有一份等价的 Python 实现，只作对照和算法试验田（两边跑同样输入，像素差异 0.39%，
+全在边缘）。见 [scripts/README.md](scripts/README.md)。
+
+## 三个关键决定
+
+这些是踩过坑才定下来的，写在这里省得后来人重走：
+
+1. **缩放用面积平均（Pillow `BOX` 语义），不能用 NEAREST。** LoRA 出的“像素”在 512² 图里
+   每格 6–8px，NEAREST 从 380px 硬缩到 64px 等于随机抽样，出来全是噪点。
+2. **抠图用 macOS Vision 的前景分割（`VNGenerateForegroundInstanceMaskRequest`），不是按颜色抠。**
+   模型会画阴影、渐变、纯色底板，颜色法去不干净。非 macOS 会回退到颜色抠图。
+3. **一次出 4 个候选再打分。** SDXL 经常无视“单个物件”的提示词出整张网格；Vision 返回的
+   实例数是判断网格的硬信号，配合包围盒占比把网格和多物件压下去，人（或 AI）再从候选里挑。
+
+## Godot 产物
+
+界面右上点「导出到 Godot」（写进 `output/godot/`），或让 AI 调 MCP 的 `export_godot`。
+想直接写进真工程，把目标指到工程根：
+
+```sh
+JUSTANIMATE_GODOT=/path/to/godot-project   # 界面和 MCP 都认这个变量
+```
+
+```
+<project>/justanimate/
+  atlas.png            全部素材按网格排好
+  atlas.png.import     无损、不生成 mipmap、不动 alpha 边缘
+  items/<slug>.tres    每张一个 AtlasTexture，region 指到 atlas 里
+```
+
+`.import` 只写像素画需要的参数，`uid` / `path` / `dest_files` 交给 Godot 首次扫描补全
+（Godot 4.7 实测：导入无警告，纹理像素与源文件完全一致）。
+
+![atlas](docs/atlas.png)
+
+## 仓库结构
+
+```
+crates/
+  justanimate-pixel    后处理纯函数 + Vision 抠图 + ja-pixel CLI
+  justanimate-engine   ComfyUI 适配器（/prompt → /history → /view）
+  justanimate-core     流水线编排、素材库扫描、slug
+  justanimate-export   Godot 产物：atlas / .import / AtlasTexture
+  justanimate-mcp      MCP 服务器（stdio）
+app/                   Rune 桌面界面（独立包，pin 了 rune 的 [patch.crates-io]）
+scripts/               Python 对照实现
+PLAN.md                设计与取舍
+```
+
+## 现状与限制
+
+- 自动打分只认得出“网格 / 多物件”，认不出“物件后面多了一块底板”——那种情况要人挑。
+- 32×32 对细节多的物件偏小，64×64 更稳。
+- 只处理静态单物件：没有动画、没有 Aseprite 往返、没有批量队列。
+- ComfyUI 是外部依赖，本项目不启动它。
+
+## License
+
+MIT

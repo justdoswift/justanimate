@@ -1,0 +1,8 @@
+[package]
+name = "justanimate-export"
+version = "0.1.0"
+edition = "2024"
+description = "Godot 产物：atlas.png + .import + AtlasTexture 资源"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }

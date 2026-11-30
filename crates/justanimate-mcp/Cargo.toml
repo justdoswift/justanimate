@@ -1,0 +1,23 @@
+[package]
+name = "justanimate-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "MCP 服务器：让 AI 直接生成素材、导出 Godot 产物"
+
+[[bin]]
+name = "justanimate-mcp"
+path = "src/main.rs"
+
+[dependencies]
+justanimate-core = { path = "../justanimate-core" }
+justanimate-export = { path = "../justanimate-export" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rmcp = { version = "3", features = ["server", "macros", "transport-io"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+schemars = "1"
+
+[dev-dependencies]
+serde_json = "1"

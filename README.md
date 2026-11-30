@@ -22,10 +22,14 @@
 | 入口 | 用途 |
 |---|---|
 | `ja-pixel`（CLI） | 把任意一张图变成 sprite：`ja-pixel output/x.png --sizes 32,64` |
-| `app/`（Rune 界面） | 素材列表 + 预览 + 一键生成 + 导出 Godot |
+| `app/`（Rune 界面） | 素材列表 + 预览 + 单张生成 + **多行批量** + 导出 Godot |
 | `justanimate-mcp`（MCP 服务器） | 让 AI 不打开界面直接生成、挑选、存库、导出 |
 
-MCP 工具：`generate_sprite`（出 N 个候选，返回图片和分数）、`save_sprite`、`list_sprites`、`export_godot`。
+MCP 工具：`generate_sprite`（出 N 个候选，返回图片和分数）、`generate_batch`（一批描述各取最优直接存库）、
+`save_sprite`、`list_sprites`、`export_godot`。
+
+成品尺寸可选 **32 / 64 / 128**，尺寸写在文件名后缀里（`a_rusty_water_can_64.png`），
+素材库可以同时放同一物件的多个尺寸。
 
 ![候选](docs/candidates.png)
 
@@ -38,7 +42,8 @@ SDXL base 1.0 和 [pixel-art-xl](https://huggingface.co/nerijs/pixel-art-xl) LoR
 # 1. 确认 ComfyUI 在跑
 curl -s http://127.0.0.1:8188/system_stats | head -c 60
 
-# 2. 打开界面：输入描述点「生成」，出 4 个候选，点选一张保存
+# 2. 打开界面：输入描述点「生成」出 4 个候选挑一张；
+#    一行一个描述点「批量生成」，每个主题自动取最优直接存库
 cargo run --manifest-path app/Cargo.toml
 
 # 3. 已经有图了？直接跑后处理
@@ -99,7 +104,9 @@ PLAN.md                设计与取舍
 
 ## 现状与限制
 
-- 自动打分只认得出“网格 / 多物件”，认不出“物件后面多了一块底板”——那种情况要人挑。
+- 自动打分只认得出“网格 / 多物件”，认不出“物件后面多了一块底板”——单张生成时人挑一下；
+  批量是自动取最优，遇到底板需要回头单独重跑。
+- 只做单物件静图：没有动画帧、没有 tileset、没有 UI 九宫格。
 - 32×32 对细节多的物件偏小，64×64 更稳。
 - 只处理静态单物件：没有动画、没有 Aseprite 往返、没有批量队列。
 - ComfyUI 是外部依赖，本项目不启动它。

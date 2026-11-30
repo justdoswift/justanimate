@@ -1,7 +1,8 @@
 //! View function for the app.
 
+use justanimate_core as core;
 use rune::tok::{self, type_};
-use rune::{Cx, El, ImageFilter, ScrollSpec, col, el, row, text, text_input};
+use rune::{Cx, El, ImageFilter, ScrollSpec, col, el, row, spacer, text, text_input};
 
 use crate::State;
 
@@ -41,41 +42,80 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 ),
         );
 
+    // 多行输入：一行一个描述。Return 换行，而不是提交。
     let field = text_input(&s.subject, type_::BODY)
         .key("subject")
         .label("物件描述")
-        .placeholder("例如 a rusty water can", t.text_secondary)
+        .placeholder("一行一个，例如 a rusty water can", t.text_secondary)
         .color(t.text)
         .grow(1.0)
-        .h(40.0)
+        .h(76.0)
         .padding(12.0)
         .radius(9.0)
         .fill(t.card)
         .on_edit(|s: &mut State| &mut s.subject)
-        .on_submit(|s: &mut State, _| crate::generate(s));
+        .on_submit(|s: &mut State, _| s.subject.insert("\n"));
 
-    let button = el()
-        .key("generate")
-        .h(40.0)
-        .px(18.0)
-        .center()
-        .radius(9.0)
-        .role("button")
-        .focusable(true)
-        .label("生成")
-        .fill(if running { t.control_off } else { accent })
-        .child(
-            text(if running { "生成中…" } else { "生成" })
-                .font(type_::LABEL)
-                .color(t.bg),
-        )
-        .on_press(|s: &mut State| crate::generate(s));
+    // 生成是主操作，批量是次操作；跑起来的时候两个都变灰
+    let action = |key: &'static str, label: &'static str, primary: bool| {
+        let lit = primary && !running;
+        let mut button = el()
+            .key(key)
+            .h(36.0)
+            .px(14.0)
+            .center()
+            .radius(8.0)
+            .role("button")
+            .focusable(true)
+            .label(label)
+            .fill(if lit { accent } else { t.control_off })
+            .child(text(label).font(type_::LABEL).color(if lit { t.bg } else { t.text }));
+        button = match key {
+            "generate" => button.on_press(|s: &mut State| crate::generate(s)),
+            _ => button.on_press(|s: &mut State| crate::generate_batch(s)),
+        };
+        button
+    };
 
-    let status = text(s.status.text()).font(type_::LABEL).color(if s.status.is_error() {
-        rune::Color { r: 0.88, g: 0.36, b: 0.34, a: 1.0 }
-    } else {
-        t.text_secondary
-    });
+    let buttons = col()
+        .gap(4.0)
+        .child(action("generate", "生成", true))
+        .child(action("batch", "批量生成", false));
+
+    let mut sizes = row().gap(6.0).center_y().child(
+        text("尺寸")
+            .font(type_::LABEL)
+            .color(t.text_secondary),
+    );
+    for size in core::SIZES {
+        let active = s.size == size;
+        sizes = sizes.child(
+            el()
+                .key(format!("size-{size}"))
+                .h(24.0)
+                .px(10.0)
+                .center()
+                .radius(6.0)
+                .role("button")
+                .focusable(true)
+                .label(format!("{size} px"))
+                .fill(if active { accent } else { t.control_off })
+                .child(
+                    text(size.to_string())
+                        .font(type_::LABEL)
+                        .color(if active { t.bg } else { t.text }),
+                )
+                .on_press(move |s: &mut State| s.size = size),
+        );
+    }
+
+    let status_row = row()
+        .w_full()
+        .center_y()
+        .gap(12.0)
+        .child(sizes)
+        .child(spacer())
+        .child(status_text(s, t));
 
     let mut list = col().key("list").w_full().gap(6.0);
     for (i, asset) in s.assets.iter().enumerate() {
@@ -129,8 +169,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .gap(12.0)
         .fill(t.bg)
         .child(header)
-        .child(row().w_full().gap(8.0).child(field).child(button))
-        .child(status)
+        .child(row().w_full().gap(8.0).child(field).child(buttons))
+        .child(status_row)
         .child(
             row()
                 .w_full()
@@ -144,6 +184,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 )
                 .child(pane),
         )
+}
+
+/// 跑批量时显示「3/12：当前主题」，否则显示状态消息。
+fn status_text(s: &State, t: tok::Theme) -> El {
+    let message = if s.status.is_running() {
+        let progress = s.progress.lock().unwrap();
+        if progress.total > 0 {
+            format!("批量生成中 {}/{}：{}", progress.done + 1, progress.total, progress.current)
+        } else {
+            s.status.text()
+        }
+    } else {
+        s.status.text()
+    };
+
+    text(message).font(type_::LABEL).color(if s.status.is_error() {
+        rune::Color { r: 0.88, g: 0.36, b: 0.34, a: 1.0 }
+    } else {
+        t.text_secondary
+    })
 }
 
 /// 素材库里选中项的预览。

@@ -60,6 +60,21 @@ struct GenerateArgs {
     /// 随机种子；固定它可以复现同一批候选
     #[serde(default)]
     seed: Option<u64>,
+    /// 成品边长，默认 64（可选 32 / 64 / 128）
+    #[serde(default)]
+    size: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct BatchArgs {
+    /// 物件描述列表，一项一个素材
+    subjects: Vec<String>,
+    /// 每个主题出几张候选，默认 4
+    #[serde(default)]
+    count: Option<u32>,
+    /// 成品边长，默认 64
+    #[serde(default)]
+    size: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -132,6 +147,7 @@ impl Justanimate {
             return Ok(fail("subject 不能为空"));
         }
         let count = args.count.unwrap_or(justanimate_core::CANDIDATES).clamp(1, MAX_COUNT);
+        let size = args.size.unwrap_or(justanimate_core::SPRITE_SIZE);
         let seed = args.seed.unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -142,7 +158,7 @@ impl Justanimate {
         let comfy = self.config.comfy.clone();
         let work = subject.clone();
         let generated = tokio::task::spawn_blocking(move || {
-            justanimate_core::generate_candidates(&comfy, &work, count, seed)
+            justanimate_core::generate_candidates(&comfy, &work, count, seed, size)
         })
         .await
         .map_err(|e| ErrorData::internal_error(format!("生成线程失败：{e}"), None))?;
@@ -180,7 +196,52 @@ impl Justanimate {
         Ok(CallToolResult::success(content))
     }
 
-    #[tool(description = "把 generate_sprite 选中的候选存进素材库（<slug>_64.png）")]
+    #[tool(
+        description = "批量生成：每个描述出 N 个候选，取分最高的直接存进素材库（<slug>_<size>.png）。\
+适合一次做一批素材；要精挑单个物件用 generate_sprite。"
+    )]
+    async fn generate_batch(
+        &self,
+        Parameters(args): Parameters<BatchArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let subjects: Vec<String> = args
+            .subjects
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if subjects.is_empty() {
+            return Ok(fail("subjects 不能为空"));
+        }
+        let count = args.count.unwrap_or(justanimate_core::CANDIDATES).clamp(1, MAX_COUNT);
+        let size = args.size.unwrap_or(justanimate_core::SPRITE_SIZE);
+
+        let comfy = self.config.comfy.clone();
+        let dir = self.config.sprites.clone();
+        let outcomes = tokio::task::spawn_blocking(move || {
+            justanimate_core::run_batch(&comfy, &dir, &subjects, count, size, |_, _, _| {})
+        })
+        .await
+        .map_err(|e| ErrorData::internal_error(format!("批量线程失败：{e}"), None))?;
+
+        let failed = outcomes.iter().filter(|o| o.saved.is_none()).count();
+        let mut lines = vec![format!(
+            "批量完成：{} 张成功，{} 张失败（每张 {}px）",
+            outcomes.len() - failed,
+            failed,
+            size
+        )];
+        for outcome in &outcomes {
+            match (&outcome.saved, &outcome.error) {
+                (Some(path), _) => lines.push(format!("- {}  score {:.2}  {}", outcome.subject, outcome.score, path.display())),
+                (None, Some(err)) => lines.push(format!("- {}  FAILED: {err}", outcome.subject)),
+                (None, None) => lines.push(format!("- {}  FAILED", outcome.subject)),
+            }
+        }
+        Ok(CallToolResult::success(vec![text(lines.join("\n"))]))
+    }
+
+    #[tool(description = "把 generate_sprite 选中的候选存进素材库（<slug>_<size>.png，尺寸取自图片）")]
     async fn save_sprite(&self, Parameters(args): Parameters<SaveArgs>) -> Result<CallToolResult, ErrorData> {
         let source = PathBuf::from(args.candidate.trim());
         let image = match image::open(&source) {
@@ -204,7 +265,7 @@ impl Justanimate {
         if let Err(e) = std::fs::create_dir_all(&self.config.sprites) {
             return Ok(fail(format!("建目录 {} 失败：{e}", self.config.sprites.display())));
         }
-        let dst = self.config.sprites.join(format!("{slug}_64.png"));
+        let dst = self.config.sprites.join(format!("{slug}_{}.png", image.width()));
         let replaced = dst.exists();
         if let Err(e) = image.save(&dst) {
             return Ok(fail(format!("写 {} 失败：{e}", dst.display())));
@@ -221,7 +282,8 @@ impl Justanimate {
             .into_iter()
             .filter_map(|sprite| {
                 let image = image::open(&sprite.path).ok()?.to_rgba8();
-                Some(justanimate_export::Item { name: justanimate_core::slug_of(&sprite.path), image })
+                let name = format!("{}_{}", justanimate_core::slug_of(&sprite.path), sprite.size);
+                Some(justanimate_export::Item { name, image })
             })
             .collect();
         if items.is_empty() {
@@ -229,15 +291,14 @@ impl Justanimate {
         }
 
         let target = args.target.map(PathBuf::from).unwrap_or_else(|| self.config.godot.clone());
-        match justanimate_export::write_project(&target, &items, 0) {
+        match justanimate_export::write_project(&target, &items) {
             Ok(out) => {
                 let mut lines = vec![format!(
-                    "导出 {} 张到 {}（atlas {}×{}，格子 {}）",
+                    "导出 {} 张到 {}（atlas {}×{}）",
                     out.resources.len(),
                     out.dir.display(),
                     out.width,
-                    out.height,
-                    out.cell
+                    out.height
                 )];
                 lines.push(format!("- {}", out.atlas.display()));
                 lines.push(format!("- {}.import", out.atlas.display()));

@@ -140,7 +140,7 @@ fn export_godot_writes_an_atlas_from_the_library() {
     let out = target.join("justanimate");
     assert!(out.join("atlas.png").exists(), "atlas 要写出来");
     assert!(out.join("atlas.png.import").exists());
-    let tres = std::fs::read_to_string(out.join("items/a_rusty_water_can.tres")).unwrap();
+    let tres = std::fs::read_to_string(out.join("items/a_rusty_water_can_64.tres")).unwrap();
     assert!(tres.contains("region = Rect2(0, 0, 64, 64)"), "{tres}");
 
     let _ = std::fs::remove_dir_all(&dir);

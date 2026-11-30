@@ -1,17 +1,17 @@
 #![forbid(unsafe_code)]
 
-//! 素材库：读 `output/sprites/*_64.png`，左边列表 + 右边预览。
-//! 输入物件描述点「生成」，后台调 ComfyUI 出候选，处理完点选保存。
+//! 素材库：读 `output/sprites/*.png`，左边列表 + 右边预览。
+//! 输入物件描述点「生成」出候选；一行一个点「批量生成」直接取最优存库。
 
 mod view;
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use justanimate_core as core;
 use rune::{AppSpec, Latest, Pixels, TextEdit, Tx, Waker};
 
 pub const COMFY_URL: &str = "http://127.0.0.1:8188";
-const CANDIDATES: u32 = 4;
 
 pub struct Asset {
     /// 从文件名还原的显示名，例如 "a rusty water can"
@@ -54,16 +54,35 @@ impl Status {
     }
 }
 
+/// 批量进度，工作线程写、界面读。
+#[derive(Default)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+    pub current: String,
+}
+
+/// 后台任务的产出。
+enum Job {
+    Candidates(Result<Vec<(image::RgbaImage, f32)>, String>),
+    Batch(Vec<core::BatchOutcome>),
+}
+
 pub struct State {
     pub dir: PathBuf,
     pub assets: Vec<Asset>,
     pub selected: usize,
+    /// 多行输入：一行一个物件描述
     pub subject: TextEdit,
+    /// 当前成品尺寸
+    pub size: u32,
     pub status: Status,
     pub candidates: Vec<Candidate>,
     pub picked: usize,
+    pub progress: Arc<Mutex<Progress>>,
     seq: u64,
-    latest: Latest<(u64, Result<Vec<(image::RgbaImage, f32)>, String>)>,
+    waker: Option<Waker>,
+    latest: Latest<(u64, Job)>,
 }
 
 impl Default for State {
@@ -73,19 +92,32 @@ impl Default for State {
 }
 
 impl State {
-    /// 扫描目录里的 `<name>_64.png`，按文件名排序。
     pub fn load(dir: &Path) -> State {
         State {
             dir: dir.to_path_buf(),
             assets: load_assets(dir),
             selected: 0,
             subject: TextEdit::new(""),
+            size: core::SPRITE_SIZE,
             status: Status::Idle,
             candidates: Vec::new(),
             picked: 0,
+            progress: Arc::new(Mutex::new(Progress::default())),
             seq: 0,
+            waker: None,
             latest: Latest::default(),
         }
+    }
+
+    /// 输入框里的非空行。
+    fn subjects(&self) -> Vec<String> {
+        self.subject
+            .text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect()
     }
 }
 
@@ -97,29 +129,49 @@ fn load_assets(dir: &Path) -> Vec<Asset> {
             let (w, h) = img.dimensions();
             let pixels = Pixels::new();
             pixels.set(w, h, img.into_raw());
-            Some(Asset { name: sprite.name, path: sprite.path, pixels, size: w })
+            Some(Asset { name: sprite.name, path: sprite.path, pixels, size: sprite.size })
         })
         .collect()
 }
 
-/// 交给后台线程跑：出图 → 抠图裁切 → 缩到 64 并量化。
-fn run_generation(subject: &str) -> Result<Vec<(image::RgbaImage, f32)>, String> {
-    let seed = std::time::SystemTime::now()
+fn fresh_seed() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64 % (1 << 32))
-        .unwrap_or(42);
-    Ok(core::generate_candidates(COMFY_URL, subject, CANDIDATES, seed)?
-        .into_iter()
-        .map(|c| (c.image, c.score))
-        .collect())
+        .unwrap_or(42)
 }
 
+/// 单张：出 4 个候选等用户挑。
 pub fn generate(s: &mut State) {
     if s.status.is_running() {
         return;
     }
-    let subject = s.subject.text.trim().to_string();
-    if subject.is_empty() {
+    let Some(subject) = s.subjects().into_iter().next() else {
+        s.status = Status::Error("先写一个物件描述".to_string());
+        return;
+    };
+    s.seq += 1;
+    let id = s.seq;
+    s.status = Status::Running;
+    s.candidates.clear();
+    *s.progress.lock().unwrap() = Progress::default();
+
+    let comfy = COMFY_URL.to_string();
+    let size = s.size;
+    s.latest.request(subject, move |subject| {
+        let result = core::generate_candidates(&comfy, &subject, core::CANDIDATES, fresh_seed(), size)
+            .map(|list| list.into_iter().map(|c| (c.image, c.score)).collect());
+        (id, Job::Candidates(result))
+    });
+}
+
+/// 批量：每行一个主题，各自取分最高的直接存库。
+pub fn generate_batch(s: &mut State) {
+    if s.status.is_running() {
+        return;
+    }
+    let subjects = s.subjects();
+    if subjects.is_empty() {
         s.status = Status::Error("先写一个物件描述".to_string());
         return;
     }
@@ -127,17 +179,40 @@ pub fn generate(s: &mut State) {
     let id = s.seq;
     s.status = Status::Running;
     s.candidates.clear();
-    s.latest.request(subject, move |subject| (id, run_generation(&subject)));
+    *s.progress.lock().unwrap() = Progress {
+        done: 0,
+        total: subjects.len(),
+        current: subjects[0].clone(),
+    };
+
+    let progress = s.progress.clone();
+    let waker = s.waker.clone();
+    let dir = s.dir.clone();
+    let size = s.size;
+    let comfy = COMFY_URL.to_string();
+    s.latest.request(subjects, move |subjects| {
+        let outcomes = core::run_batch(&comfy, &dir, &subjects, core::CANDIDATES, size, |done, total, subject| {
+            if let Ok(mut p) = progress.lock() {
+                p.done = done;
+                p.total = total;
+                p.current = subject.to_string();
+            }
+            if let Some(wake) = &waker {
+                wake();
+            }
+        });
+        (id, Job::Batch(outcomes))
+    });
 }
 
 /// 后台结果落地：建 Pixels 只能在界面线程做，所以这里才创建。
 fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
-    let Some((id, result)) = s.latest.take() else { return false };
+    let Some((id, job)) = s.latest.take() else { return false };
     if id != s.seq {
         return false;
     }
-    match result {
-        Ok(list) => {
+    match job {
+        Job::Candidates(Ok(list)) => {
             s.candidates = list
                 .into_iter()
                 .map(|(image, score)| {
@@ -156,32 +231,40 @@ fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
                 .unwrap_or(0);
             s.status = Status::Done(format!("{} 个候选，点选后保存", s.candidates.len()));
         }
-        Err(err) => s.status = Status::Error(err),
+        Job::Candidates(Err(err)) => s.status = Status::Error(err),
+        Job::Batch(outcomes) => {
+            let failed = outcomes.iter().filter(|o| o.saved.is_none()).count();
+            let ok = outcomes.len() - failed;
+            s.assets = load_assets(&s.dir);
+            s.status = if failed == 0 {
+                Status::Done(format!("批量完成：{ok} 张已存进素材库"))
+            } else {
+                Status::Error(format!("批量完成：{ok} 张成功，{failed} 张失败"))
+            };
+        }
     }
+    *s.progress.lock().unwrap() = Progress::default();
     true
 }
 
 pub fn save_picked(s: &mut State) {
     let Some(candidate) = s.candidates.get(s.picked) else { return };
-    let name = core::slugify(&s.subject.text);
-    if name.is_empty() {
+    let slug = core::slugify(&s.subject.text);
+    if slug.is_empty() {
         s.status = Status::Error("先写一个物件描述".to_string());
         return;
     }
-    let path = s.dir.join(format!("{name}_64.png"));
-    if let Err(e) = candidate.image.save(&path) {
-        s.status = Status::Error(format!("保存失败：{e}"));
-        return;
+    let size = candidate.image.width();
+    match core::save(&s.dir, &slug, size, &candidate.image) {
+        Ok(path) => {
+            s.assets = load_assets(&s.dir);
+            s.selected = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            s.candidates.clear();
+            s.status = Status::Done(format!("已保存 {}", path.file_name().unwrap_or_default().to_string_lossy()));
+        }
+        Err(err) => s.status = Status::Error(err),
     }
-    s.assets = load_assets(&s.dir);
-    s.selected = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
-    s.candidates.clear();
-    s.status = Status::Done(format!("已保存 {name}_64.png"));
 }
-
-
-/// 文件名里去掉尺寸后缀，得到导出用的 slug。
-
 
 /// 导出目标：Godot 工程根目录。默认放在素材目录隔壁的 `godot/`。
 fn godot_dir(dir: &Path) -> PathBuf {
@@ -202,11 +285,12 @@ pub fn export_to_godot(s: &mut State) {
         .iter()
         .filter_map(|asset| {
             let image = image::open(&asset.path).ok()?.to_rgba8();
-            Some(justanimate_export::Item { name: core::slug_of(&asset.path), image })
+            let name = format!("{}_{}", core::slug_of(&asset.path), asset.size);
+            Some(justanimate_export::Item { name, image })
         })
         .collect();
 
-    match justanimate_export::write_project(&godot_dir(&s.dir), &items, 0) {
+    match justanimate_export::write_project(&godot_dir(&s.dir), &items) {
         Ok(out) => {
             s.status = Status::Done(format!(
                 "已导出 {} 张到 {}（{}×{}）",
@@ -253,12 +337,29 @@ fn with_candidates(s: &mut State) {
     s.picked = 0;
 }
 
+/// 快照场景：批量跑到一半的样子（`--scene batch`）。
+fn with_batch(s: &mut State) {
+    s.subject = TextEdit::new("a rusty water can\na wooden supply crate\na broken handheld radio\na dented tin can");
+    s.status = Status::Running;
+    *s.progress.lock().unwrap() = Progress {
+        done: 2,
+        total: 4,
+        current: "a broken handheld radio".to_string(),
+    };
+}
+
 fn main() {
     let mut spec = AppSpec::<State> {
-        scenes: &[("candidates", with_candidates as fn(&mut State))],
-        ..AppSpec::new("justanimate", (900.0, 640.0), State::default, view::view)
+        scenes: &[
+            ("candidates", with_candidates as fn(&mut State)),
+            ("batch", with_batch as fn(&mut State)),
+        ],
+        ..AppSpec::new("justanimate", (900.0, 660.0), State::default, view::view)
     };
-    spec.setup = Some(|s: &mut State, waker: Waker| s.latest.set_waker(waker));
+    spec.setup = Some(|s: &mut State, waker: Waker| {
+        s.latest.set_waker(waker.clone());
+        s.waker = Some(waker);
+    });
     spec.poll = Some(poll);
     rune::run(spec);
 }
@@ -275,8 +376,8 @@ mod tests {
         dir
     }
 
-    fn write_sprite(dir: &Path, name: &str, color: [u8; 4]) {
-        let mut img = image::RgbaImage::from_pixel(64, 64, image::Rgba([0, 0, 0, 0]));
+    fn write_sprite(dir: &Path, name: &str, size: u32, color: [u8; 4]) {
+        let mut img = image::RgbaImage::from_pixel(size, size, image::Rgba([0, 0, 0, 0]));
         img.put_pixel(0, 0, image::Rgba(color));
         img.save(dir.join(name)).unwrap();
     }
@@ -284,15 +385,15 @@ mod tests {
     #[test]
     fn list_shows_one_row_per_sprite_and_click_selects() {
         let dir = temp_dir("list");
-        write_sprite(&dir, "a_rusty_water_can_64.png", [200, 100, 50, 255]);
-        write_sprite(&dir, "a_wooden_supply_crate_64.png", [120, 80, 40, 255]);
+        write_sprite(&dir, "a_rusty_water_can_64.png", 64, [200, 100, 50, 255]);
+        write_sprite(&dir, "a_wooden_supply_crate_64.png", 64, [120, 80, 40, 255]);
 
         let state = State::load(&dir);
-        assert_eq!(state.assets.len(), 2, "只认 *_64.png");
+        assert_eq!(state.assets.len(), 2);
         assert_eq!(state.assets[0].name, "a rusty water can");
         assert_eq!(state.assets[0].size, 64);
 
-        let mut rt = Runtime::new(state, view::view, (900.0, 640.0), Env { system_dark: true, scale: 2.0 });
+        let mut rt = Runtime::new(state, view::view, (900.0, 660.0), Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
         assert!(rt.find("asset-0").is_some());
         assert!(rt.find("asset-1").is_some());
@@ -309,24 +410,42 @@ mod tests {
     }
 
     #[test]
+    fn size_chip_changes_the_target_size() {
+        let dir = temp_dir("size");
+        write_sprite(&dir, "a_rusty_water_can_64.png", 64, [1, 2, 3, 255]);
+        let mut rt = Runtime::new(State::load(&dir), view::view, (900.0, 660.0), Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        assert_eq!(rt.state.size, 64);
+
+        let (x, y) = rt.find("size-32").expect("尺寸按钮要在布局里");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.size, 32);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn saving_a_candidate_writes_the_file_and_refreshes_the_list() {
         let dir = temp_dir("save");
         let mut state = State::load(&dir);
         state.subject = TextEdit::new("A Rusty Water Can!");
         state.candidates.push(Candidate {
-            image: image::RgbaImage::from_pixel(64, 64, image::Rgba([10, 20, 30, 255])),
+            image: image::RgbaImage::from_pixel(32, 32, image::Rgba([10, 20, 30, 255])),
             pixels: Pixels::new(),
             score: 1.0,
         });
 
         save_picked(&mut state);
 
-        let saved = dir.join("a_rusty_water_can_64.png");
-        assert!(saved.exists(), "文件名要按 slug 生成：{}", saved.display());
-        assert_eq!(state.assets.len(), 1, "保存后列表应该刷新");
-        assert_eq!(state.assets[0].path, saved);
-        assert_eq!(state.assets[0].name, "a rusty water can");
-        assert!(state.candidates.is_empty(), "保存后候选区应该清空");
+        let saved = dir.join("a_rusty_water_can_32.png");
+        assert!(saved.exists(), "尺寸从图本身来：{}", saved.display());
+        assert_eq!(state.assets.len(), 1);
+        assert_eq!(state.assets[0].size, 32);
+        assert!(state.candidates.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -336,22 +455,21 @@ mod tests {
         let root = temp_dir("export");
         let sprites = root.join("sprites");
         std::fs::create_dir_all(&sprites).unwrap();
-        write_sprite(&sprites, "a_rusty_water_can_64.png", [200, 100, 50, 255]);
-        write_sprite(&sprites, "a_wooden_supply_crate_64.png", [120, 80, 40, 255]);
+        write_sprite(&sprites, "a_rusty_water_can_64.png", 64, [200, 100, 50, 255]);
+        write_sprite(&sprites, "a_wooden_supply_crate_32.png", 32, [120, 80, 40, 255]);
 
         let mut state = State::load(&sprites);
         export_to_godot(&mut state);
 
-        // 导出目标是素材目录隔壁的 godot/
         let out = root.join("godot/justanimate");
-        assert!(out.join("atlas.png").exists(), "atlas 要写出来");
-        assert!(out.join("atlas.png.import").exists(), ".import 要写出来");
-        let tres = std::fs::read_to_string(out.join("items/a_rusty_water_can.tres")).unwrap();
+        assert!(out.join("atlas.png").exists());
+        assert!(out.join("atlas.png.import").exists());
+        let tres = std::fs::read_to_string(out.join("items/a_rusty_water_can_64.tres")).unwrap();
         assert!(tres.contains("region = Rect2(0, 0, 64, 64)"), "{tres}");
-        assert!(tres.contains("res://justanimate/atlas.png"), "{tres}");
-        assert!(matches!(state.status, Status::Done(_)), "状态要报告导出结果");
+        let small = std::fs::read_to_string(out.join("items/a_wooden_supply_crate_32.tres")).unwrap();
+        assert!(small.contains("region = Rect2(64, 0, 32, 32)"), "{small}");
+        assert!(matches!(state.status, Status::Done(_)));
 
         let _ = std::fs::remove_dir_all(&root);
     }
-
 }

@@ -2,6 +2,9 @@
 //!
 //! `.import` 只写我们关心的导入参数，Godot 首次扫描时会补上 remap/deps/uid
 //! （已用 Godot 4.7 实测）。
+//!
+//! 打包用逐行排列（shelf packing），每张 sprite 的 region 就是它自己的尺寸，
+//! 所以 32/64/128 混在一起也能塞进同一张图。
 
 use std::path::{Path, PathBuf};
 
@@ -10,6 +13,8 @@ use image::{Rgba, RgbaImage};
 /// 导出目录名。放在 Godot 工程根下，避免污染工程根目录。
 pub const FOLDER: &str = "justanimate";
 pub const ATLAS: &str = "atlas.png";
+/// atlas 的目标宽度，超过就换行
+const ATLAS_WIDTH: u32 = 512;
 
 /// 像素画要的导入参数：无损、不生成 mipmap、不动 alpha 边缘、不自动转 VRAM 压缩。
 const IMPORT_PARAMS: &str = "\
@@ -22,7 +27,7 @@ detect_3d/compress_to=0
 ";
 
 pub struct Item {
-    /// 文件名用的 slug，例如 "a_rusty_water_can"
+    /// 资源文件名（不含扩展名），例如 "a_rusty_water_can_64"
     pub name: String,
     pub image: RgbaImage,
 }
@@ -32,52 +37,48 @@ pub struct ExportSummary {
     pub atlas: PathBuf,
     pub width: u32,
     pub height: u32,
-    pub cell: u32,
     pub resources: Vec<PathBuf>,
 }
 
 /// 把 sprite 打包成一张 atlas，连同 `.import` 和 `.tres` 写进 `target/justanimate/`。
 ///
 /// `target` 是 Godot 工程根目录：`.tres` 里的资源路径按 `res://justanimate/...` 写。
-pub fn write_project(target: &Path, items: &[Item], columns: usize) -> Result<ExportSummary, String> {
+pub fn write_project(target: &Path, items: &[Item]) -> Result<ExportSummary, String> {
     if items.is_empty() {
         return Err("没有可导出的素材".to_string());
     }
-    let cell = items
-        .iter()
-        .map(|i| i.image.width().max(i.image.height()))
-        .max()
-        .unwrap_or(64);
-    let columns = if columns == 0 {
-        (items.len() as f64).sqrt().ceil() as usize
-    } else {
-        columns
-    };
-    let columns = columns.max(1);
-    let rows = items.len().div_ceil(columns);
 
-    let mut atlas = RgbaImage::from_pixel(
-        (columns as u32) * cell,
-        (rows as u32) * cell,
-        Rgba([0, 0, 0, 0]),
-    );
+    // 逐行排列：放不下就换行，行高取该行最高的那张
+    let mut places = Vec::with_capacity(items.len());
+    let (mut x, mut y, mut row_h, mut used_w) = (0u32, 0u32, 0u32, 0u32);
+    for item in items {
+        let (w, h) = item.image.dimensions();
+        if x > 0 && x + w > ATLAS_WIDTH {
+            used_w = used_w.max(x);
+            x = 0;
+            y += row_h;
+            row_h = 0;
+        }
+        places.push((x, y, w, h));
+        x += w;
+        row_h = row_h.max(h);
+    }
+    used_w = used_w.max(x);
+    let width = used_w.max(1);
+    let height = (y + row_h).max(1);
+
+    let mut atlas = RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 0]));
     let dir = target.join(FOLDER);
     let items_dir = dir.join("items");
     std::fs::create_dir_all(&items_dir).map_err(|e| format!("建目录 {} 失败：{e}", items_dir.display()))?;
 
     let mut resources = Vec::with_capacity(items.len());
-    for (i, item) in items.iter().enumerate() {
-        let (cw, ch) = item.image.dimensions();
-        let cx = ((i % columns) as u32) * cell;
-        let cy = ((i / columns) as u32) * cell;
-        let ox = cx + (cell - cw) / 2;
-        let oy = cy + (cell - ch) / 2;
-        for (x, y, px) in item.image.enumerate_pixels() {
-            atlas.put_pixel(ox + x, oy + y, *px);
+    for (item, (px, py, w, h)) in items.iter().zip(&places) {
+        for (ix, iy, pixel) in item.image.enumerate_pixels() {
+            atlas.put_pixel(px + ix, py + iy, *pixel);
         }
-
         let tres = items_dir.join(format!("{}.tres", item.name));
-        std::fs::write(&tres, atlas_texture(ox, oy, cw, ch))
+        std::fs::write(&tres, atlas_texture(*px, *py, *w, *h))
             .map_err(|e| format!("写 {} 失败：{e}", tres.display()))?;
         resources.push(tres);
     }
@@ -87,14 +88,7 @@ pub fn write_project(target: &Path, items: &[Item], columns: usize) -> Result<Ex
     std::fs::write(dir.join(format!("{ATLAS}.import")), IMPORT_PARAMS)
         .map_err(|e| format!("写 .import 失败：{e}"))?;
 
-    Ok(ExportSummary {
-        dir,
-        atlas: atlas_path,
-        width: atlas.width(),
-        height: atlas.height(),
-        cell,
-        resources,
-    })
+    Ok(ExportSummary { dir, atlas: atlas_path, width, height, resources })
 }
 
 /// `AtlasTexture` 资源。region 是该 sprite 在 atlas 里的像素矩形。
@@ -115,8 +109,8 @@ fn atlas_texture(x: u32, y: u32, w: u32, h: u32) -> String {
 mod tests {
     use super::*;
 
-    fn sprite(color: [u8; 4]) -> RgbaImage {
-        RgbaImage::from_pixel(64, 64, Rgba(color))
+    fn sprite(size: u32, color: [u8; 4]) -> RgbaImage {
+        RgbaImage::from_pixel(size, size, Rgba(color))
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -127,46 +121,69 @@ mod tests {
     }
 
     #[test]
-    fn packs_into_a_grid_and_writes_resources() {
+    fn packs_into_rows_and_writes_resources() {
         let dir = temp_dir("pack");
         let items: Vec<Item> = (0..5)
-            .map(|i| Item {
-                name: format!("item_{i}"),
-                image: sprite([i as u8 * 10, 0, 0, 255]),
-            })
+            .map(|i| Item { name: format!("item_{i}"), image: sprite(64, [i as u8 * 10, 0, 0, 255]) })
             .collect();
 
-        let out = write_project(&dir, &items, 3).unwrap();
-        assert_eq!((out.cell, out.width, out.height), (64, 192, 128), "3 列 2 行");
+        let out = write_project(&dir, &items).unwrap();
+        // 512 宽能放 8 个 64，所以 5 个排成一行
+        assert_eq!((out.width, out.height), (320, 64));
         assert_eq!(out.resources.len(), 5);
         assert!(out.atlas.exists());
         assert!(dir.join("justanimate/atlas.png.import").exists());
 
-        // 第 4 个（下标 3）落在第二行第一列
         let tres = std::fs::read_to_string(&out.resources[3]).unwrap();
-        assert!(tres.contains("region = Rect2(0, 64, 64, 64)"), "{tres}");
+        assert!(tres.contains("region = Rect2(192, 0, 64, 64)"), "{tres}");
         assert!(tres.contains("res://justanimate/atlas.png"));
 
         let atlas = image::open(&out.atlas).unwrap().to_rgba8();
-        assert_eq!(atlas.get_pixel(0, 64)[0], 30, "第 4 张的颜色要在第二行");
-        assert_eq!(atlas.get_pixel(0, 0)[0], 0, "第 1 张在第一行");
-        assert_eq!(atlas.get_pixel(190, 120)[3], 0, "空格子必须透明");
+        assert_eq!(atlas.get_pixel(192, 0)[0], 30, "第 4 张的颜色要在对应位置");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn single_item_is_one_cell_and_columns_default_to_square() {
-        let dir = temp_dir("single");
-        let out = write_project(&dir, &[Item { name: "only".into(), image: sprite([9, 9, 9, 255]) }], 0).unwrap();
-        assert_eq!((out.width, out.height), (64, 64));
+    fn mixed_sizes_wrap_and_keep_exact_regions() {
+        let dir = temp_dir("mixed");
+        let items = vec![
+            Item { name: "big_128".into(), image: sprite(128, [1, 0, 0, 255]) },
+            Item { name: "small_32".into(), image: sprite(32, [2, 0, 0, 255]) },
+            Item { name: "mid_64".into(), image: sprite(64, [3, 0, 0, 255]) },
+            Item { name: "mid2_64".into(), image: sprite(64, [4, 0, 0, 255]) },
+            Item { name: "last_64".into(), image: sprite(64, [5, 0, 0, 255]) },
+        ];
+        let out = write_project(&dir, &items).unwrap();
+        // 128+32+64+64 = 288，再加 64 会到 352 仍 < 512，所以全在一行
+        assert_eq!(out.height, 128, "行高取最高的 128");
+        assert_eq!(out.width, 352);
+
+        let last = std::fs::read_to_string(&out.resources[4]).unwrap();
+        assert!(last.contains("region = Rect2(288, 0, 64, 64)"), "{last}");
+        let small = std::fs::read_to_string(&out.resources[1]).unwrap();
+        assert!(small.contains("region = Rect2(128, 0, 32, 32)"), "{small}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wraps_when_the_row_is_full() {
+        let dir = temp_dir("wrap");
+        let items: Vec<Item> = (0..9)
+            .map(|i| Item { name: format!("s{i}"), image: sprite(64, [9, 0, 0, 255]) })
+            .collect();
+        let out = write_project(&dir, &items).unwrap();
+        assert_eq!((out.width, out.height), (512, 128), "8 个一行，第 9 个换行");
+        let ninth = std::fs::read_to_string(&out.resources[8]).unwrap();
+        assert!(ninth.contains("region = Rect2(0, 64, 64, 64)"), "{ninth}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn empty_selection_is_an_error() {
         let dir = temp_dir("empty");
-        assert!(write_project(&dir, &[], 0).is_err());
+        assert!(write_project(&dir, &[]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

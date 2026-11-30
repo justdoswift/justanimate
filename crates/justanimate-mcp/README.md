@@ -6,13 +6,14 @@
 
 | 工具 | 作用 |
 |---|---|
-| `generate_sprite` | 调 ComfyUI 出 N 个候选，抠图、裁切、缩到 64 并打分；返回每张的图片、分数和落盘路径 |
+| `generate_sprite` | 调 ComfyUI 出 N 个候选，抠图、裁切、缩到指定尺寸并打分；返回每张的图片、分数和落盘路径 |
+| `generate_batch` | 一批描述，每个取分最高的直接存进素材库 |
 | `save_sprite` | 把选中的候选存进素材库（`<slug>_64.png`） |
 | `list_sprites` | 列出素材库 |
 | `export_godot` | 导出 `atlas.png` + `.import` + 每张一个 `AtlasTexture` |
 
 `generate_sprite` 会把候选写到磁盘再返回，AI 可以先看图再决定存哪张；
-`save_sprite` 覆盖同名文件时会在返回里说明。
+`save_sprite` 覆盖同名文件时会在返回里说明。尺寸取 32 / 64 / 128，写在文件名后缀里。
 
 ## 环境变量
 

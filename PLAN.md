@@ -81,10 +81,11 @@ trait Engine { fn generate(&self, spec: &AssetSpec) -> Result<Image>; }
 - `scripts/` 的 Python 版保留作对照：20 张候选图跑下来，两边输出像素差异 0.39%，全部落在边缘（±1 舍入引起的色板选择差异）。
 - 已产出 5 个素材（水罐、防毒面具、木箱、豆罐头、手持电台），在 `output/sprites/`。
 - `crates/justanimate-engine`：ComfyUI 适配器（`/prompt` → 轮询 `/history` → 拉 `/view`），节点图与 `scripts/gen.py` 一致。
-- `app/` 是 Rune 界面：左边素材列表、右边预览；输入物件描述点「生成」，后台出 4 个候选（已抠图缩到 64 并打分），点选后保存进素材库。
+- `app/` 是 Rune 界面：左边素材列表、右边预览；输入物件描述点「生成」出 4 个候选，点选保存；
+  一行一个描述点「批量生成」，每个主题取最优直接存库。成品尺寸可选 32/64/128。
 - `crates/justanimate-export`：把素材库打成 `atlas.png` + `.import` + 每张一个 `AtlasTexture`（`.tres`），界面右上「导出到 Godot」一键写盘。`.import` 只写像素画需要的参数，其余由 Godot 首次导入补全（已用 Godot 4.7 实测：导入无警告、纹理像素与源文件完全一致）。
 - `crates/justanimate-core`：流水线编排（出候选、素材库扫描、slug），界面和 MCP 共用。
-- `crates/justanimate-mcp`：MCP 服务器（stdio），四个工具 `generate_sprite` / `save_sprite` / `list_sprites` / `export_godot`，AI 不用开界面就能用。
+- `crates/justanimate-mcp`：MCP 服务器（stdio），五个工具 `generate_sprite` / `generate_batch` / `save_sprite` / `list_sprites` / `export_godot`，AI 不用开界面就能用。
 - 尚未开始：批量队列、候选的参数面板。
 - 根 `Cargo.toml` 是 workspace，`exclude = ["app"]`——`app/` 保持 `rune new` 的独立包，`rune` 工具链照旧可用。
 

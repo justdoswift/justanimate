@@ -10,8 +10,10 @@ pub use justanimate_pixel::{Metrics, score};
 
 /// 生成时的画布边长
 pub const GEN_SIZE: u32 = 512;
-/// 成品的边长
+/// 默认成品边长
 pub const SPRITE_SIZE: u32 = 64;
+/// 可选的成品边长
+pub const SIZES: [u32; 3] = [32, 64, 128];
 /// 默认一次出几个候选
 pub const CANDIDATES: u32 = 4;
 
@@ -27,12 +29,22 @@ pub struct Sprite {
     /// 从文件名还原的显示名，例如 "a rusty water can"
     pub name: String,
     pub path: PathBuf,
+    /// 成品边长，来自文件名后缀
+    pub size: u32,
 }
 
-/// 把一张原图变成成品 sprite。
-pub fn sprite(raw: &RgbaImage) -> (RgbaImage, Metrics) {
+/// 批量里一条的结果。
+pub struct BatchOutcome {
+    pub subject: String,
+    pub saved: Option<PathBuf>,
+    pub score: f32,
+    pub error: Option<String>,
+}
+
+/// 把一张原图变成指定边长的成品 sprite。
+pub fn sprite_at(raw: &RgbaImage, size: u32) -> (RgbaImage, Metrics) {
     let (prepared, metrics) = justanimate_pixel::prepare(raw, 45, 1);
-    (justanimate_pixel::to_sprite(&prepared, SPRITE_SIZE), metrics)
+    (justanimate_pixel::to_sprite(&prepared, size), metrics)
 }
 
 /// 出 `count` 个候选：调 ComfyUI 出图，再逐张处理打分。
@@ -41,6 +53,7 @@ pub fn generate_candidates(
     subject: &str,
     count: u32,
     seed: u64,
+    size: u32,
 ) -> Result<Vec<Candidate>, String> {
     let raw = ComfyClient::new(base_url).generate(subject, seed, GEN_SIZE, count)?;
     let mut out = Vec::with_capacity(raw.len());
@@ -48,32 +61,104 @@ pub fn generate_candidates(
         let image = image::load_from_memory(&bytes)
             .map_err(|e| format!("解码生成的图失败：{e}"))?
             .to_rgba8();
-        let (sprite, metrics) = sprite(&image);
+        let (sprite, metrics) = sprite_at(&image, size);
         out.push(Candidate { image: sprite, metrics, score: justanimate_pixel::score(&metrics) });
     }
     Ok(out)
 }
 
-/// 扫描素材目录里的 `<name>_64.png`，按文件名排序。
+/// 批量：每个主题出 `count` 个候选，取分最高的存进素材库。
+///
+/// `on_item(done, total, subject)` 每开始一个主题前调用一次，用来推进度。
+pub fn run_batch(
+    base_url: &str,
+    dir: &Path,
+    subjects: &[String],
+    count: u32,
+    size: u32,
+    mut on_item: impl FnMut(usize, usize, &str),
+) -> Vec<BatchOutcome> {
+    let total = subjects.len();
+    let mut out = Vec::with_capacity(total);
+
+    for (i, subject) in subjects.iter().enumerate() {
+        on_item(i, total, subject);
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64 % (1 << 32))
+            .unwrap_or(42);
+
+        match generate_candidates(base_url, subject, count, seed, size) {
+            Ok(candidates) if !candidates.is_empty() => {
+                let best = candidates
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.score.total_cmp(&b.1.score))
+                    .map(|(i, _)| i)
+                    .unwrap_or(0);
+                let score = candidates[best].score;
+                match save(dir, &slugify(subject), size, &candidates[best].image) {
+                    Ok(path) => out.push(BatchOutcome { subject: subject.clone(), saved: Some(path), score, error: None }),
+                    Err(err) => out.push(BatchOutcome { subject: subject.clone(), saved: None, score, error: Some(err) }),
+                }
+            }
+            Ok(_) => out.push(BatchOutcome {
+                subject: subject.clone(),
+                saved: None,
+                score: 0.0,
+                error: Some("没有返回候选".to_string()),
+            }),
+            Err(err) => out.push(BatchOutcome {
+                subject: subject.clone(),
+                saved: None,
+                score: 0.0,
+                error: Some(err),
+            }),
+        }
+    }
+    on_item(total, total, "");
+    out
+}
+
+/// 存进素材库：`<slug>_<size>.png`。
+pub fn save(dir: &Path, slug: &str, size: u32, image: &RgbaImage) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("建目录 {} 失败：{e}", dir.display()))?;
+    let path = dir.join(format!("{slug}_{size}.png"));
+    image.save(&path).map_err(|e| format!("写 {} 失败：{e}", path.display()))?;
+    Ok(path)
+}
+
+/// 扫描素材目录里的 `<name>_<size>.png`，按文件名排序。
 pub fn list(dir: &Path) -> Vec<Sprite> {
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_64.png")))
+        .filter(|p| size_of(p).is_some())
         .collect();
     paths.sort();
     paths
         .into_iter()
-        .map(|path| Sprite { name: display_name(&path), path })
+        .map(|path| Sprite { name: display_name(&path), size: size_of(&path).unwrap_or(0), path })
         .collect()
+}
+
+/// 文件名里的尺寸后缀，`a_water_can_64.png` → 64。
+pub fn size_of(path: &Path) -> Option<u32> {
+    let stem = path.file_stem()?.to_str()?;
+    let (_, size) = stem.rsplit_once('_')?;
+    let size: u32 = size.parse().ok()?;
+    (8..=512).contains(&size).then_some(size)
 }
 
 /// 文件名里去掉尺寸后缀，得到导出用的 slug。
 pub fn slug_of(path: &Path) -> String {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("sprite");
-    stem.strip_suffix("_64").unwrap_or(stem).to_string()
+    match size_of(path) {
+        Some(size) => stem.trim_end_matches(&format!("_{size}")).to_string(),
+        None => stem.to_string(),
+    }
 }
 
 fn display_name(path: &Path) -> String {
@@ -104,17 +189,31 @@ mod tests {
     }
 
     #[test]
-    fn list_returns_sorted_names_without_size_suffix() {
+    fn list_reads_size_from_the_filename() {
         let dir = std::env::temp_dir().join(format!("justanimate-core-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["b_thing_64.png", "a_thing_64.png", "ignored_32.png"] {
+        for name in ["b_thing_64.png", "a_thing_32.png", "a_thing_128.png", "notes.png"] {
             image::RgbaImage::new(64, 64).save(dir.join(name)).unwrap();
         }
         let found = list(&dir);
-        assert_eq!(found.len(), 2, "只认 *_64.png");
+        assert_eq!(found.len(), 3, "只认 <name>_<size>.png：{found:?}", found = found.len());
         assert_eq!(found[0].name, "a thing");
-        assert_eq!(found[1].name, "b thing");
+        assert_eq!(found[0].size, 128, "按文件名排序，128 在 32 前");
+        assert_eq!(found[1].size, 32);
+        assert_eq!(found[2].name, "b thing");
+        assert_eq!(found[2].size, 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_and_slug_round_trip() {
+        let dir = std::env::temp_dir().join(format!("justanimate-core-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = save(&dir, "a_rusty_water_can", 32, &image::RgbaImage::new(32, 32)).unwrap();
+        assert_eq!(path.file_name().unwrap(), "a_rusty_water_can_32.png");
+        assert_eq!(slug_of(&path), "a_rusty_water_can");
+        assert_eq!(size_of(&path), Some(32));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

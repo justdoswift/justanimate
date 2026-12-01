@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # 把 app/ 打成本机的 justanimate.app 装进 /Applications，并把素材库指到仓库的 output/sprites。
 #
-# 用法：scripts/install-app.sh [版本号]     默认 0.0.1
+# 用法：scripts/install-app.sh [版本号]     默认取 app/Cargo.toml 里的 version
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-version="${1:-0.0.1}"
+version="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/app/Cargo.toml" | head -1)}"
 dest="/Applications/justanimate.app"
 support="$HOME/Library/Application Support/justanimate"
 
@@ -43,5 +43,5 @@ if [ ! -e "$support/sprites" ]; then
   ln -s "$root/output/sprites" "$support/sprites"
 fi
 
-echo "装好了：$dest（版本 $version）"
-echo "素材库：$support/sprites -> $(readlink "$support/sprites" || echo '(已存在，未改)')"
+echo "装好了：${dest}（版本 ${version}）"
+echo "素材库：${support}/sprites -> $(readlink "$support/sprites" || echo '(已存在，未改)')"

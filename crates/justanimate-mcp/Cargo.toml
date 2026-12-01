@@ -1,6 +1,6 @@
 [package]
 name = "justanimate-mcp"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "MCP 服务器：让 AI 直接生成素材、导出 Godot 产物"
 

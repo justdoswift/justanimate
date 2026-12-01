@@ -1,6 +1,6 @@
 [package]
 name = "justanimate-pixel"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "像素后处理：抠图、裁切、面积平均缩放、色板量化"
 

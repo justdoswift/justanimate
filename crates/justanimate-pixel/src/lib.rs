@@ -15,7 +15,7 @@ pub use ops::{
     median3_rgb, quantize_rgb, strip_panel, trim,
 };
 pub use animate::{DEFAULT_FRAMES, Motion, animate};
-pub use frames::{align_frames, finish, strip};
+pub use frames::{align_frames, finish, split_strip, strip};
 pub use palette::ENDESGA_32;
 pub use vision::vision_mask;
 

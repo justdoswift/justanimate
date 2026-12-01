@@ -113,6 +113,21 @@ pub fn strip(frames: &[RgbaImage]) -> RgbaImage {
     out
 }
 
+/// 把横条图切回单帧——`strip` 的逆操作。
+///
+/// 帧宽按 `宽 / count` 均分；除不尽时右边多出的几列丢掉。
+pub fn split_strip(sheet: &RgbaImage, count: u32) -> Vec<RgbaImage> {
+    let (w, h) = sheet.dimensions();
+    if w == 0 || h == 0 {
+        return vec![sheet.clone()];
+    }
+    let count = count.clamp(1, w);
+    let cell = w / count;
+    (0..count)
+        .map(|i| image::imageops::crop_imm(sheet, i * cell, 0, cell, h).to_image())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +204,34 @@ mod tests {
         let out = align_frames(&[dot(64, 64, 32, 60, 4), empty], 32, 1);
         assert_eq!(out.len(), 2);
         assert!(bbox(&out[1]).is_none(), "空帧对齐后仍然是空的");
+    }
+
+    #[test]
+    fn split_strip_undoes_strip() {
+        let src = vec![
+            dot(256, 256, 100, 200, 10),
+            dot(256, 256, 140, 230, 10),
+            dot(256, 256, 120, 180, 6),
+        ];
+        let frames = align_frames(&src, 32, 1);
+        let sheet = strip(&frames);
+        let back = split_strip(&sheet, 3);
+        assert_eq!(back.len(), 3);
+        for (i, (want, got)) in frames.iter().zip(&back).enumerate() {
+            assert_eq!(want.dimensions(), got.dimensions(), "第 {i} 帧尺寸");
+            assert_eq!(want.as_raw(), got.as_raw(), "第 {i} 帧内容应该原样切回来");
+        }
+    }
+
+    #[test]
+    fn split_strip_drops_the_remainder_when_width_does_not_divide() {
+        // 3 帧 10px 拼成 30px，按 4 帧切 → 每帧 7px，右边 2px 丢掉
+        let frames = align_frames(&[dot(64, 64, 32, 60, 4)], 10, 0);
+        let sheet = strip(&[frames[0].clone(), frames[0].clone(), frames[0].clone()]);
+        let back = split_strip(&sheet, 4);
+        assert_eq!(back.len(), 4);
+        for frame in &back {
+            assert_eq!(frame.dimensions(), (7, 10), "除不尽时按整除宽度切");
+        }
     }
 }

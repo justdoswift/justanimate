@@ -21,7 +21,7 @@ pub struct Asset {
     /// sprite 边长（像素）
     pub size: u32,
     /// 动效配置，来自旁边的 `.anim`
-    pub animation: Option<(core::Motion, u32)>,
+    pub animation: Option<core::Animation>,
 }
 
 /// 一张刚生成的候选：原始 sprite（存盘用）+ 显示句柄 + 打分。
@@ -128,10 +128,17 @@ fn load_assets(dir: &Path) -> Vec<Asset> {
         .into_iter()
         .filter_map(|sprite| {
             let img = image::open(&sprite.path).ok()?.to_rgba8();
-            let (w, h) = img.dimensions();
-            let pixels = Pixels::new();
-            pixels.set(w, h, img.into_raw());
             let animation = core::read_animation(&sprite.path);
+            // 横条图在列表和预览里只显示第一帧，不然整张会被压扁
+            let shown = match animation {
+                Some(core::Animation::Strip(count)) => {
+                    core::split_strip(&img, count).into_iter().next().unwrap_or(img)
+                }
+                _ => img,
+            };
+            let (w, h) = shown.dimensions();
+            let pixels = Pixels::new();
+            pixels.set(w, h, shown.into_raw());
             Some(Asset { name: sprite.name, path: sprite.path, pixels, size: sprite.size, animation })
         })
         .collect()
@@ -281,14 +288,46 @@ fn godot_dir(dir: &Path) -> PathBuf {
 pub fn set_animation(s: &mut State, motion: Option<core::Motion>) {
     let Some(asset) = s.assets.get(s.selected) else { return };
     let path = asset.path.clone();
-    match core::write_animation(&path, motion, core::DEFAULT_FRAMES) {
+    let animation = motion.map(|motion| core::Animation::motion(motion, core::DEFAULT_FRAMES));
+    match core::write_animation(&path, animation) {
         Ok(()) => {
             s.assets = load_assets(&s.dir);
             s.selected = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
-            s.status = Status::Done(match motion {
-                Some(motion) => format!("已设置动效：{}", motion.as_str()),
+            s.status = Status::Done(match animation {
+                Some(animation) => format!("已设置动效：{}", animation.label()),
                 None => "已恢复静态".to_string(),
             });
+        }
+        Err(err) => s.status = Status::Error(err),
+    }
+}
+
+/// 给选中的素材设置逐帧：帧数按「宽 / 高」推出来，所以素材得是横条图（ja-frames 的输出）。
+pub fn set_strip_animation(s: &mut State) {
+    let Some(asset) = s.assets.get(s.selected) else { return };
+    let path = asset.path.clone();
+    let frames = match image::open(&path) {
+        Ok(img) => {
+            let (w, h) = (img.width(), img.height());
+            if h == 0 || w <= h || w % h != 0 {
+                s.status = Status::Error(format!(
+                    "{}×{} 不是横条图：宽要是高的整数倍（先用 ja-frames 拼帧）",
+                    w, h
+                ));
+                return;
+            }
+            w / h
+        }
+        Err(err) => {
+            s.status = Status::Error(format!("读 {} 失败：{err}", path.display()));
+            return;
+        }
+    };
+    match core::write_animation(&path, Some(core::Animation::strip(frames))) {
+        Ok(()) => {
+            s.assets = load_assets(&s.dir);
+            s.selected = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            s.status = Status::Done(format!("已设置动效：逐帧 {frames} 帧"));
         }
         Err(err) => s.status = Status::Error(err),
     }
@@ -404,6 +443,15 @@ mod tests {
         img.save(dir.join(name)).unwrap();
     }
 
+    /// 横条图：每帧在左上角点一个不同颜色，用来确认切帧没串位
+    fn write_strip(dir: &Path, name: &str, frames: u32, size: u32) {
+        let mut sheet = image::RgbaImage::from_pixel(size * frames, size, image::Rgba([0, 0, 0, 0]));
+        for i in 0..frames {
+            sheet.put_pixel(i * size, 0, image::Rgba([i as u8 * 20, 0, 0, 255]));
+        }
+        sheet.save(dir.join(name)).unwrap();
+    }
+
     #[test]
     fn list_shows_one_row_per_sprite_and_click_selects() {
         let dir = temp_dir("list");
@@ -466,8 +514,46 @@ mod tests {
         for _ in 0..6 {
             rt.frame(1.0 / 60.0);
         }
-        assert_eq!(rt.state.assets[0].animation, Some((core::Motion::Bob, core::DEFAULT_FRAMES)));
+        assert_eq!(
+            rt.state.assets[0].animation,
+            Some(core::Animation::Motion(core::Motion::Bob, core::DEFAULT_FRAMES))
+        );
         assert!(dir.join("a_lantern_64.anim").exists(), "要写出边车文件");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_chip_reads_the_frame_count_from_the_sheet() {
+        let dir = temp_dir("strip");
+        write_strip(&dir, "walk_16.png", 8, 16);
+
+        let mut rt = Runtime::new(State::load(&dir), view::view, (900.0, 660.0), Env { system_dark: true, scale: 2.0 });
+        rt.frame(0.0);
+        assert_eq!(rt.state.assets[0].animation, None);
+
+        let (x, y) = rt.find("anim-strip").expect("逐帧按钮要在布局里");
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..6 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(rt.state.assets[0].animation, Some(core::Animation::Strip(8)));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("walk_16.anim")).unwrap(),
+            "strip 8\n"
+        );
+        // 预览只显示第一帧，不会被压扁
+        assert_eq!(rt.state.assets[0].pixels.size(), (16, 16));
+
+        // 五个 chip 得都排在一行里、不越出窗口
+        let mut xs = Vec::new();
+        for key in ["anim-none", "anim-bob", "anim-pulse", "anim-flicker", "anim-strip"] {
+            let (x, _) = rt.find(key).unwrap_or_else(|| panic!("{key} 不在布局里"));
+            assert!(x > 0.0 && x < 900.0, "{key} 跑到窗口外了：x={x}");
+            xs.push(x);
+        }
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "chip 顺序乱了：{xs:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -501,6 +587,9 @@ mod tests {
         std::fs::create_dir_all(&sprites).unwrap();
         write_sprite(&sprites, "a_rusty_water_can_64.png", 64, [200, 100, 50, 255]);
         write_sprite(&sprites, "a_wooden_supply_crate_32.png", 32, [120, 80, 40, 255]);
+        // 8 帧 32px 走路横条：256×32
+        write_strip(&sprites, "a_walker_32.png", 8, 32);
+        std::fs::write(sprites.join("a_walker_32.anim"), "strip 8\n").unwrap();
 
         let mut state = State::load(&sprites);
         export_to_godot(&mut state);
@@ -510,10 +599,19 @@ mod tests {
         assert!(out.join("atlas.png.import").exists());
         let tres = std::fs::read_to_string(out.join("items/a_rusty_water_can_64.tres")).unwrap();
         assert!(tres.contains("region = Rect2(0, 0, 64, 64)"), "{tres}");
+        // 横条图要切成 8 个独立帧的 SpriteFrames，不是一张压扁的 AtlasTexture。
+        // 文件名排序把 walker 排在 crate 前面，所以它占 64..320，crate 被挤到 320。
+        let walker = std::fs::read_to_string(out.join("items/a_walker_32.tres")).unwrap();
+        assert!(walker.contains("type=\"SpriteFrames\""), "{walker}");
+        assert_eq!(walker.matches("id=\"AtlasTexture_").count(), 8, "8 帧");
+        assert!(walker.contains("region = Rect2(64, 0, 32, 32)"), "第 0 帧：{walker}");
+        assert!(walker.contains("region = Rect2(288, 0, 32, 32)"), "第 7 帧：{walker}");
+
         let small = std::fs::read_to_string(out.join("items/a_wooden_supply_crate_32.tres")).unwrap();
-        assert!(small.contains("region = Rect2(64, 0, 32, 32)"), "{small}");
+        assert!(small.contains("region = Rect2(320, 0, 32, 32)"), "{small}");
         assert!(matches!(state.status, Status::Done(_)));
 
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+

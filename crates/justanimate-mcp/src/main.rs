@@ -90,9 +90,9 @@ struct SaveArgs {
 struct AnimateArgs {
     /// 素材路径，例如 output/sprites/a_lantern_64.png
     sprite: String,
-    /// 动效：bob（上下浮动）/ pulse（呼吸缩放）/ flicker（亮度闪烁）/ none（恢复静态）
+    /// 动效：bob（上下浮动）/ pulse（呼吸缩放）/ flicker（亮度闪烁）/ strip（横条图逐帧）/ none（恢复静态）
     motion: String,
-    /// 循环帧数，默认 4
+    /// 循环帧数，默认 4；strip 时是横条图里的帧数
     #[serde(default)]
     frames: Option<u32>,
 }
@@ -287,7 +287,8 @@ impl Justanimate {
 
     #[tool(
         description = "给素材设置动效：bob（上下浮动，角色待机）/ pulse（呼吸缩放，拾取物）/ \
-flicker（亮度闪烁，火光灯光）/ none（恢复静态）。配置写进素材旁边的 .anim，导出时生效。"
+flicker（亮度闪烁，火光灯光）/ strip（横条图逐帧，例如 ja-frames 拼的走路）/ none（恢复静态）。\
+配置写进素材旁边的 .anim，导出时生效。"
     )]
     async fn set_animation(
         &self,
@@ -297,17 +298,35 @@ flicker（亮度闪烁，火光灯光）/ none（恢复静态）。配置写进�
         if !sprite.exists() {
             return Ok(fail(format!("找不到 {}", sprite.display())));
         }
-        let motion = match args.motion.trim().to_ascii_lowercase().as_str() {
+        let frames = args.frames.unwrap_or(justanimate_core::DEFAULT_FRAMES);
+        let animation = match args.motion.trim().to_ascii_lowercase().as_str() {
             "none" | "" => None,
+            "strip" => {
+                // 帧数要和横条图对得上，不然切出来的帧会串位
+                let (w, h) = match image::open(&sprite) {
+                    Ok(img) => (img.width(), img.height()),
+                    Err(e) => return Ok(fail(format!("读 {} 失败：{e}", sprite.display()))),
+                };
+                if frames < 2 || h == 0 || w % h != 0 || w / h != frames {
+                    return Ok(fail(format!(
+                        "{} 是 {w}×{h}，切不出 {frames} 帧（宽要是 高×帧数，例如 512×64 是 8 帧）",
+                        sprite.display()
+                    )));
+                }
+                Some(justanimate_core::Animation::strip(frames))
+            }
             other => match justanimate_core::Motion::parse(other) {
-                Some(motion) => Some(motion),
-                None => return Ok(fail(format!("不认识的动效：{other}（可选 bob / pulse / flicker / none）"))),
+                Some(motion) => Some(justanimate_core::Animation::motion(motion, frames)),
+                None => {
+                    return Ok(fail(format!(
+                        "不认识的动效：{other}（可选 bob / pulse / flicker / strip / none）"
+                    )));
+                }
             },
         };
-        let frames = args.frames.unwrap_or(justanimate_core::DEFAULT_FRAMES);
-        match justanimate_core::write_animation(&sprite, motion, frames) {
-            Ok(()) => Ok(CallToolResult::success(vec![text(match motion {
-                Some(motion) => format!("{} 已设为 {} {} 帧", sprite.display(), motion.as_str(), frames),
+        match justanimate_core::write_animation(&sprite, animation) {
+            Ok(()) => Ok(CallToolResult::success(vec![text(match animation {
+                Some(animation) => format!("{} 已设为 {}", sprite.display(), animation.label()),
                 None => format!("{} 已恢复静态", sprite.display()),
             })])),
             Err(err) => Ok(fail(err)),

@@ -69,12 +69,12 @@ amp mcp add justanimate --env JUSTANIMATE_SPRITES=$PWD/output/sprites -- $PWD/ta
 
 ## 动效
 
-选中素材，点「动效」里的 **浮动 / 呼吸 / 闪烁**，就会在旁边写一个 `.anim` 文件（例如 `flicker 4`），
-导出时自动变成 Godot 的 `SpriteFrames`（AnimatedSprite2D 直接挂）。
+选中素材，点「动效」里的 **浮动 / 呼吸 / 闪烁 / 逐帧**，就会在旁边写一个 `.anim` 文件
+（例如 `flicker 4`、`strip 8`），导出时自动变成 Godot 的 `SpriteFrames`（AnimatedSprite2D 直接挂）。
 
 ![动效](docs/animation.png)
 
-这里**不是**再让模型生成一遍帧——扩散模型出多帧之间的一致性靠不住，腿会乱、颜色会跳。
+前三种**不是**再让模型生成一遍帧——扩散模型出多帧之间的一致性靠不住，腿会乱、颜色会跳。
 做法是拿同一张 sprite 做确定性形变：
 
 | 动效 | 做什么 | 适合 |
@@ -82,8 +82,10 @@ amp mcp add justanimate --env JUSTANIMATE_SPRITES=$PWD/output/sprites -- $PWD/ta
 | `bob` | 上下平移（幅度随尺寸，64px 浮动 2px） | 角色待机 |
 | `pulse` | 呼吸缩放 ±8% | 拾取物、可交互提示 |
 | `flicker` | 亮度 1.0 → 0.8 → 0.6 → 0.8 循环 | 火光、灯光、能量 |
+| `strip 8` | 把横条图切成 8 帧逐帧播放（下面那节） | 走路、特效 |
 
-第 0 帧就是原图，所以循环接得上，静态预览也不会跳。
+前三种第 0 帧就是原图，所以循环接得上，静态预览也不会跳。`strip` 的帧数要和横条图对得上：
+点「逐帧」时按「宽 / 高」推出来，`set_animation` 会校验，对不上直接报错。
 
 ## 逐帧动画（Blender 重定向）
 
@@ -97,6 +99,7 @@ blender -b --factory-startup --python scripts/blender/retarget_walk.py -- \
     character_rig.glb walk_source.glb /tmp/walk --view side --frames 8
 # 3. 对齐 + 像素化，出 8 帧横条
 cargo run -p justanimate-pixel --bin ja-frames -- output/sprites/walk_64.png /tmp/walk_0[0-7].png --size 64
+# 4. 在界面里选中它点「逐帧」，导出时就是 8 帧 SpriteFrames
 ```
 
 对齐是这一步的关键：每帧各自裁切居中，动画就抖。`ja-frames` 用「所有帧内容的并集 + 脚底中点锚点」，

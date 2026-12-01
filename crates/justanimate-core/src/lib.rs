@@ -6,7 +6,9 @@ use image::RgbaImage;
 
 pub use image;
 pub use justanimate_engine::ComfyClient;
-pub use justanimate_pixel::{DEFAULT_FRAMES, Metrics, Motion, animate, score};
+pub use justanimate_pixel::{
+    DEFAULT_FRAMES, Metrics, Motion, animate, score, split_strip,
+};
 
 /// 生成时的画布边长
 pub const GEN_SIZE: u32 = 512;
@@ -41,28 +43,70 @@ pub struct BatchOutcome {
     pub error: Option<String>,
 }
 
-/// 素材的动效配置存在旁边的 `<sprite>.anim` 里，内容是 `bob 4`。
+/// 素材的动效配置存在旁边的 `<sprite>.anim` 里。
 pub fn anim_sidecar(sprite: &Path) -> PathBuf {
     sprite.with_extension("anim")
 }
 
-/// 读 `<sprite>.anim`。没有或读不懂就是静态素材。
-pub fn read_animation(sprite: &Path) -> Option<(Motion, u32)> {
-    let text = std::fs::read_to_string(anim_sidecar(sprite)).ok()?;
-    let mut parts = text.split_whitespace();
-    let motion = Motion::parse(parts.next()?)?;
-    let frames = parts.next().and_then(|n| n.parse().ok()).unwrap_or(DEFAULT_FRAMES);
-    Some((motion, frames.clamp(2, 16)))
+/// 动效配置。写进 `<sprite>.anim`，导出时变成 Godot 的 SpriteFrames。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Animation {
+    /// 同一张 sprite 做确定性形变，例如 `bob 4`
+    Motion(Motion, u32),
+    /// 横条图逐帧播放（宽 = 边长 × 帧数），例如 `strip 8`
+    Strip(u32),
 }
 
-/// 写（或删除）动效配置。`motion` 为 None 表示恢复静态。
-pub fn write_animation(sprite: &Path, motion: Option<Motion>, frames: u32) -> Result<(), String> {
-    let path = anim_sidecar(sprite);
-    match motion {
-        Some(motion) => {
-            let text = format!("{} {}\n", motion.as_str(), frames.clamp(2, 16));
-            std::fs::write(&path, text).map_err(|e| format!("写 {} 失败：{e}", path.display()))
+impl Animation {
+    /// 程序化形变，帧数收在 2–16。
+    pub fn motion(motion: Motion, count: u32) -> Animation {
+        Animation::Motion(motion, count.clamp(2, 16))
+    }
+
+    /// 横条图逐帧，帧数收在 2–64。
+    pub fn strip(count: u32) -> Animation {
+        Animation::Strip(count.clamp(2, 64))
+    }
+
+    /// 解析 `.anim` 的一行内容。
+    pub fn parse(text: &str) -> Option<Animation> {
+        let mut parts = text.split_whitespace();
+        let kind = parts.next()?;
+        let count = parts.next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(DEFAULT_FRAMES);
+        if kind.eq_ignore_ascii_case("strip") {
+            return Some(Animation::strip(count));
         }
+        Motion::parse(kind).map(|motion| Animation::motion(motion, count))
+    }
+
+    /// 写回 `.anim` 的内容。
+    pub fn sidecar(self) -> String {
+        match self {
+            Animation::Motion(motion, count) => format!("{} {count}\n", motion.as_str()),
+            Animation::Strip(count) => format!("strip {count}\n"),
+        }
+    }
+
+    /// 状态栏用的一句话。
+    pub fn label(self) -> String {
+        match self {
+            Animation::Motion(motion, count) => format!("{} {count} 帧", motion.as_str()),
+            Animation::Strip(count) => format!("逐帧 {count} 帧"),
+        }
+    }
+}
+
+/// 读 `<sprite>.anim`。没有或读不懂就是静态素材。
+pub fn read_animation(sprite: &Path) -> Option<Animation> {
+    Animation::parse(&std::fs::read_to_string(anim_sidecar(sprite)).ok()?)
+}
+
+/// 写（或删除）动效配置。`None` 表示恢复静态。
+pub fn write_animation(sprite: &Path, animation: Option<Animation>) -> Result<(), String> {
+    let path = anim_sidecar(sprite);
+    match animation {
+        Some(animation) => std::fs::write(&path, animation.sidecar())
+            .map_err(|e| format!("写 {} 失败：{e}", path.display())),
         None => match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -72,9 +116,10 @@ pub fn write_animation(sprite: &Path, motion: Option<Motion>, frames: u32) -> Re
 }
 
 /// 按配置生成循环帧；静态素材只有一帧。
-pub fn frames_of(sprite: &RgbaImage, animation: Option<(Motion, u32)>) -> Vec<RgbaImage> {
+pub fn frames_of(sprite: &RgbaImage, animation: Option<Animation>) -> Vec<RgbaImage> {
     match animation {
-        Some((motion, count)) => animate(sprite, motion, count),
+        Some(Animation::Motion(motion, count)) => animate(sprite, motion, count),
+        Some(Animation::Strip(count)) => split_strip(sprite, count),
         None => vec![sprite.clone()],
     }
 }
@@ -252,15 +297,55 @@ mod tests {
         let sprite = save(&dir, "a_lantern", 64, &image::RgbaImage::new(64, 64)).unwrap();
 
         assert_eq!(read_animation(&sprite), None, "默认是静态");
-        write_animation(&sprite, Some(Motion::Flicker), 6).unwrap();
-        assert_eq!(read_animation(&sprite), Some((Motion::Flicker, 6)));
+        write_animation(&sprite, Some(Animation::Motion(Motion::Flicker, 6))).unwrap();
+        assert_eq!(read_animation(&sprite), Some(Animation::Motion(Motion::Flicker, 6)));
         assert!(anim_sidecar(&sprite).exists());
 
-        write_animation(&sprite, None, 0).unwrap();
+        write_animation(&sprite, Some(Animation::Strip(8))).unwrap();
+        assert_eq!(read_animation(&sprite), Some(Animation::Strip(8)));
+        assert_eq!(
+            std::fs::read_to_string(anim_sidecar(&sprite)).unwrap(),
+            "strip 8\n",
+            "逐帧写的是 strip N"
+        );
+
+        write_animation(&sprite, None).unwrap();
         assert_eq!(read_animation(&sprite), None, "删掉边车就回到静态");
-        write_animation(&sprite, None, 0).unwrap(); // 重复删除不该报错
+        write_animation(&sprite, None).unwrap(); // 重复删除不该报错
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn strip_animation_yields_one_frame_per_cell() {
+        // 4 帧 16px 横条 → 4 张 16×16
+        let cells: Vec<RgbaImage> = (0..4)
+            .map(|i| RgbaImage::from_pixel(16, 16, image::Rgba([i as u8 * 50, 0, 0, 255])))
+            .collect();
+        let sheet = justanimate_pixel::strip(&cells);
+        assert_eq!(sheet.dimensions(), (64, 16));
+
+        let frames = frames_of(&sheet, Some(Animation::Strip(4)));
+        assert_eq!(frames.len(), 4);
+        for (i, (got, want)) in frames.iter().zip(&cells).enumerate() {
+            assert_eq!(got.dimensions(), (16, 16), "第 {i} 帧尺寸");
+            assert_eq!(got.get_pixel(8, 8), want.get_pixel(8, 8), "第 {i} 帧内容");
+        }
+        assert_eq!(frames_of(&sheet, None).len(), 1, "没有配置就是静态一张");
+    }
+
+    #[test]
+    fn animation_parsing_covers_both_kinds() {
+        assert_eq!(Animation::parse("strip 8"), Some(Animation::Strip(8)));
+        assert_eq!(Animation::parse("Strip 12\n"), Some(Animation::Strip(12)));
+        assert_eq!(Animation::parse("strip"), Some(Animation::Strip(DEFAULT_FRAMES)));
+        assert_eq!(
+            Animation::parse("bob 4"),
+            Some(Animation::Motion(Motion::Bob, 4))
+        );
+        assert_eq!(Animation::parse("nope 4"), None);
+        assert_eq!(Animation::parse(""), None);
+        assert_eq!(Animation::Strip(8).label(), "逐帧 8 帧");
     }
 
     #[test]

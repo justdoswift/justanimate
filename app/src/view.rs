@@ -238,9 +238,9 @@ fn library_pane(s: &State, t: tok::Theme) -> El {
     pane
 }
 
-/// 动效选择：静态 / 浮动 / 呼吸 / 闪烁。写进素材旁边的 `.anim`。
+/// 动效选择：静态 / 浮动 / 呼吸 / 闪烁 / 逐帧。写进素材旁边的 `.anim`。
 fn animation_chips(asset: &crate::Asset, t: tok::Theme) -> El {
-    let current = asset.animation.map(|(motion, _)| motion);
+    let current = asset.animation;
     let mut chips = row().key("animation").gap(6.0).center_y().child(
         text("动效")
             .font(type_::LABEL)
@@ -253,7 +253,11 @@ fn animation_chips(asset: &crate::Asset, t: tok::Theme) -> El {
         ("闪烁", Some(core::Motion::Flicker)),
     ];
     for (label, motion) in options {
-        let active = current == motion;
+        let active = match (current, motion) {
+            (None, None) => true,
+            (Some(core::Animation::Motion(m, _)), Some(want)) => m == want,
+            _ => false,
+        };
         let key = format!("anim-{}", motion.map(core::Motion::as_str).unwrap_or("none"));
         chips = chips.child(
             el()
@@ -274,7 +278,27 @@ fn animation_chips(asset: &crate::Asset, t: tok::Theme) -> El {
                 .on_press(move |s: &mut State| crate::set_animation(s, motion)),
         );
     }
-    chips
+
+    // 逐帧：帧数由横条图的宽高比推出来，点了才校验
+    let strip = matches!(current, Some(core::Animation::Strip(_)));
+    chips.child(
+        el()
+            .key("anim-strip")
+            .h(24.0)
+            .px(10.0)
+            .center()
+            .radius(6.0)
+            .role("button")
+            .focusable(true)
+            .label("逐帧")
+            .fill(if strip { t.control_off } else { t.bg })
+            .child(
+                text("逐帧")
+                    .font(type_::LABEL)
+                    .color(if strip { t.text } else { t.text_secondary }),
+            )
+            .on_press(|s: &mut State| crate::set_strip_animation(s)),
+    )
 }
 
 /// 刚生成的候选：点选一张，再保存进素材库。

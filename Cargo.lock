@@ -532,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "justanimate-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "justanimate-engine",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "justanimate-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
  "ureq",
@@ -549,14 +549,14 @@ dependencies = [
 
 [[package]]
 name = "justanimate-export"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "justanimate-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "justanimate-pixel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "objc2",

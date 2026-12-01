@@ -1,5 +1,6 @@
 //! 流水线编排。界面和 MCP 服务器共用这一层，避免两处各写一遍。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
@@ -238,6 +239,82 @@ pub fn list(dir: &Path) -> Vec<Sprite> {
         .into_iter()
         .map(|path| Sprite { name: display_name(&path), size: size_of(&path).unwrap_or(0), path })
         .collect()
+}
+
+/// 标签表存在素材目录的 `tags.txt`：一行一个素材，`slug` 和逗号分隔的标签用空白隔开。
+/// 纯文本，手改也方便。
+pub fn tags_path(dir: &Path) -> PathBuf {
+    dir.join("tags.txt")
+}
+
+/// 读标签表；文件不存在就是空表。
+pub fn load_tags(dir: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    let Ok(text) = std::fs::read_to_string(tags_path(dir)) else {
+        return out;
+    };
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((slug, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let tags: Vec<String> = rest
+            .split(',')
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if !tags.is_empty() {
+            out.insert(slug.trim().to_string(), tags);
+        }
+    }
+    out
+}
+
+/// 写标签表，空标签的素材不写。
+pub fn save_tags(dir: &Path, tags: &BTreeMap<String, Vec<String>>) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("建不了素材目录：{e}"))?;
+    let mut text = String::from("# 每行：slug 标签1,标签2\n");
+    for (slug, list) in tags {
+        if list.is_empty() {
+            continue;
+        }
+        text.push_str(slug);
+        text.push(' ');
+        text.push_str(&list.join(","));
+        text.push('\n');
+    }
+    std::fs::write(tags_path(dir), text).map_err(|e| format!("写不了 tags.txt：{e}"))
+}
+
+/// 把文件移到废纸篓（同名的加序号），失败时退回直接删除。返回最终去向。
+pub fn trash(path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .ok_or_else(|| "路径没有文件名".to_string())?;
+    let trash_dir = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join(".Trash"))
+        .filter(|dir| dir.is_dir());
+
+    if let Some(dir) = trash_dir {
+        let mut target = dir.join(&name);
+        let mut n = 1;
+        while target.exists() {
+            let stem = Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("sprite");
+            let ext = Path::new(&name).extension().and_then(|s| s.to_str()).unwrap_or("png");
+            target = dir.join(format!("{stem} {n}.{ext}"));
+            n += 1;
+        }
+        if std::fs::rename(path, &target).is_ok() {
+            return Ok(target);
+        }
+    }
+    std::fs::remove_file(path).map_err(|e| format!("删不掉 {}：{e}", path.display()))?;
+    Ok(path.to_path_buf())
 }
 
 /// 文件名里的尺寸后缀，`a_water_can_64.png` → 64。

@@ -5,6 +5,7 @@
 
 mod view;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -155,6 +156,14 @@ pub struct State {
     pub sidebar: PaneState,
     /// 画布缩放
     pub zoom: Zoom,
+    /// 标签表：slug → 标签
+    pub tags: BTreeMap<String, Vec<String>>,
+    /// 当前按哪个标签筛选
+    pub tag: Option<String>,
+    /// 分类下拉是否展开
+    pub category_open: bool,
+    /// 检查器里的标签输入框
+    pub tag_input: TextEdit,
     /// 多行输入：一行一个物件描述
     pub subject: TextEdit,
     /// 当前成品尺寸
@@ -180,7 +189,7 @@ impl Default for State {
 
 impl State {
     pub fn load(dir: &Path) -> State {
-        State {
+        let mut state = State {
             dir: dir.to_path_buf(),
             assets: load_assets(dir),
             selected: 0,
@@ -188,6 +197,10 @@ impl State {
             search: TextEdit::new(""),
             sidebar: PaneState::default(),
             zoom: Zoom::Fit,
+            tags: core::load_tags(dir),
+            tag: None,
+            category_open: false,
+            tag_input: TextEdit::new(""),
             subject: TextEdit::new(""),
             size: core::SPRITE_SIZE,
             status: Status::Idle,
@@ -199,7 +212,9 @@ impl State {
             seq: 0,
             waker: None,
             latest: Latest::default(),
-        }
+        };
+        state.sync_tag_input();
+        state
     }
 
     /// 选中第 `index` 个素材，预览从第 0 帧重来。
@@ -207,6 +222,18 @@ impl State {
         self.selected = index;
         self.preview_frame = 0;
         self.preview_due = 0.0;
+        self.sync_tag_input();
+    }
+
+    /// 把选中素材的标签填进检查器的输入框。
+    pub fn sync_tag_input(&mut self) {
+        let slug = self.assets.get(self.selected).map(|a| core::slug_of(&a.path));
+        let text = slug
+            .as_ref()
+            .and_then(|s| self.tags.get(s))
+            .map(|t| t.join(","))
+            .unwrap_or_default();
+        self.tag_input = TextEdit::new(text);
     }
 
     /// 预览播放：选中带动效的素材时按导出的帧率走帧，返回这一拍有没有换帧。
@@ -231,6 +258,35 @@ impl State {
         }
         tx.wake_at(self.preview_due);
         advanced
+    }
+
+    /// 当前筛选 + 搜索之后还能看到的素材下标。
+    pub fn visible(&self) -> Vec<usize> {
+        let query = self.search.text.trim().to_lowercase();
+        self.assets
+            .iter()
+            .enumerate()
+            .filter(|(_, asset)| self.filter.matches(asset))
+            .filter(|(_, asset)| match &self.tag {
+                Some(tag) => self
+                    .tags
+                    .get(&core::slug_of(&asset.path))
+                    .is_some_and(|list| list.contains(tag)),
+                None => true,
+            })
+            .filter(|(_, asset)| query.is_empty() || asset.name.to_lowercase().contains(&query))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// 选中的素材被筛掉了就退到第一个可见的，保证界面和操作指向同一个。
+    pub fn normalize_selection(&mut self) {
+        let visible = self.visible();
+        if !visible.contains(&self.selected) {
+            if let Some(first) = visible.first().copied() {
+                self.select(first);
+            }
+        }
     }
 
     /// 输入框里的非空行。
@@ -338,6 +394,7 @@ pub fn generate_batch(s: &mut State) {
 
 /// 后台结果落地：建 Pixels 只能在界面线程做，所以这里才创建。
 fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    s.normalize_selection();
     let advanced = s.advance_preview(t, tx);
     let Some((id, job)) = s.latest.take() else { return advanced };
     if id != s.seq {
@@ -377,6 +434,48 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
     }
     *s.progress.lock().unwrap() = Progress::default();
     true
+}
+
+/// 保存检查器里改过的标签。
+pub fn save_tags(s: &mut State) {
+    let Some(asset) = s.assets.get(s.selected) else { return };
+    let slug = core::slug_of(&asset.path);
+    let tags: Vec<String> = s
+        .tag_input
+        .text
+        .split([',', '，'])
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tags.is_empty() {
+        s.tags.remove(&slug);
+    } else {
+        s.tags.insert(slug, tags);
+    }
+    s.status = match core::save_tags(&s.dir, &s.tags) {
+        Ok(()) => Status::Done("分类已保存".to_string()),
+        Err(err) => Status::Error(err),
+    };
+}
+
+/// 把选中的素材移到废纸篓，连带它的动效和标签。
+pub fn delete_selected(s: &mut State) {
+    let Some(asset) = s.assets.get(s.selected) else { return };
+    let path = asset.path.clone();
+    let slug = core::slug_of(&path);
+    match core::trash(&path) {
+        Ok(to) => {
+            let _ = std::fs::remove_file(core::anim_sidecar(&path));
+            if s.tags.remove(&slug).is_some() {
+                let _ = core::save_tags(&s.dir, &s.tags);
+            }
+            s.assets = load_assets(&s.dir);
+            s.selected = s.selected.min(s.assets.len().saturating_sub(1));
+            s.sync_tag_input();
+            s.status = Status::Done(format!("已移到废纸篓：{}", to.display()));
+        }
+        Err(err) => s.status = Status::Error(err),
+    }
 }
 
 pub fn save_picked(s: &mut State) {
@@ -720,6 +819,58 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&still);
+    }
+
+    #[test]
+    fn tags_round_trip_to_the_library_folder() {
+        let dir = temp_dir("tags");
+        write_sprite(&dir, "a_lantern_64.png", 64, [9, 9, 9, 255]);
+        let mut state = State::load(&dir);
+        state.select(0);
+        state.tag_input = TextEdit::new("道具, 照明");
+        save_tags(&mut state);
+
+        let saved = core::load_tags(&dir);
+        assert_eq!(
+            saved.get("a_lantern").cloned().unwrap_or_default(),
+            vec!["道具".to_string(), "照明".to_string()],
+            "标签要按 slug 落盘"
+        );
+
+        // 重新打开还能读回来，选中时填进输入框
+        let mut again = State::load(&dir);
+        assert_eq!(again.tags.get("a_lantern").map(Vec::len), Some(2));
+        again.select(0);
+        assert_eq!(again.tag_input.text, "道具,照明");
+
+        // 清空就删掉这一条
+        again.tag_input = TextEdit::new("  ");
+        save_tags(&mut again);
+        assert!(core::load_tags(&dir).get("a_lantern").is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deleting_moves_the_sprite_out_of_the_library() {
+        let dir = temp_dir("delete");
+        write_sprite(&dir, "zz_temp_lantern_64.png", 64, [9, 9, 9, 255]);
+        write_sprite(&dir, "zz_temp_crate_64.png", 64, [8, 8, 8, 255]);
+        let mut state = State::load(&dir);
+        assert_eq!(state.assets.len(), 2);
+
+        // 列表按文件名排序，记住第 0 个到底是哪个
+        let doomed = state.assets[0].path.clone();
+        let survivor = state.assets[1].path.clone();
+        state.select(0);
+        delete_selected(&mut state);
+
+        assert_eq!(state.assets.len(), 1, "删完列表要刷新");
+        assert!(!doomed.exists(), "选中的文件要移走：{}", doomed.display());
+        assert!(survivor.exists(), "别的素材不能动");
+        assert_eq!(state.assets[0].path, survivor);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

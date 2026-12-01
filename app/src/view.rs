@@ -1,9 +1,11 @@
 //! 素材库界面：左边素材列表，中间画布，右边检查器。
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use justanimate_core as core;
 use rune::tok;
 use rune::{Color, Cx, El, Icon, ImageFilter, Pixels, ScrollSpec, col, el, icon, row, spacer, text, text_input};
-use rune_kit::Kit;
+use rune_kit::{Kit, Select};
 
 use crate::{State, Zoom};
 
@@ -87,33 +89,26 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = cx.system_dark();
     let skin = Skin::new(dark);
     let k = Kit::neutral(dark);
-    let visible = visible_assets(s);
+    let visible = s.visible();
+    let mut layer = Vec::new();
 
-    row()
+    let body = row()
         .w_full()
         .h_full()
         .fill(skin.page)
-        .child(left_panel(s, &skin, &k, &visible))
+        .child(left_panel(s, &skin, &k, &visible, &mut layer))
         .child(el().w(1.0).h_full().fill(skin.line))
         .child(center_panel(s, &skin, &k))
         .child(el().w(1.0).h_full().fill(skin.line))
-        .child(right_panel(s, &skin, &k))
+        .child(right_panel(s, &skin, &k));
+
+    rune_kit::root(body, layer)
 }
 
-fn visible_assets(s: &State) -> Vec<usize> {
-    let query = s.search.text.trim().to_lowercase();
-    s.assets
-        .iter()
-        .enumerate()
-        .filter(|(_, asset)| s.filter.matches(asset))
-        .filter(|(_, asset)| query.is_empty() || asset.name.to_lowercase().contains(&query))
-        .map(|(i, _)| i)
-        .collect()
-}
 
 // ---------------------------------------------------------------- 左栏
 
-fn left_panel(s: &State, skin: &Skin, k: &Kit, visible: &[usize]) -> El {
+fn left_panel(s: &State, skin: &Skin, k: &Kit, visible: &[usize], layer: &mut Vec<El>) -> El {
     let mut rows = col().key("rows").w_full().gap(2.0).padding(8.0);
     for &i in visible {
         rows = rows.child(asset_row(s, skin, k, i));
@@ -142,8 +137,8 @@ fn left_panel(s: &State, skin: &Skin, k: &Kit, visible: &[usize]) -> El {
                 ),
         )
         .child(search_field(s, skin, k))
+        .child(category_select(s, skin, k, layer))
         .child(rows.scroll(ScrollSpec::default()).grow(1.0).min_h(0.0))
-        .child(composer(s, skin, k))
 }
 
 fn search_field(s: &State, skin: &Skin, k: &Kit) -> El {
@@ -167,6 +162,33 @@ fn search_field(s: &State, skin: &Skin, k: &Kit) -> El {
                 .grow(1.0)
                 .on_edit(|s: &mut State| &mut s.search),
         )
+}
+
+/// 分类筛选：一个下拉，标签再多也只占一行。
+fn category_select(s: &State, skin: &Skin, k: &Kit, layer: &mut Vec<El>) -> El {
+    // 选项是所有素材上用到的标签，不是 slug
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for list in s.tags.values() {
+        names.extend(list.iter().cloned());
+    }
+    let mut options: Vec<String> = vec!["全部分类".to_string()];
+    options.extend(names);
+    let current = s.tag.clone().unwrap_or_else(|| "全部分类".to_string());
+
+    row().key("category-row").w_full().px(12.0).pb(8.0).child(
+        Select::new("category", &options)
+            .placeholder("全部分类")
+            .current(Some(current.as_str()))
+            .open(s.category_open)
+            .width(LEFT_W - 24.0)
+            .on_toggle(|s: &mut State| s.category_open = !s.category_open)
+            .on_close(|s: &mut State| s.category_open = false)
+            .on_choose(|s: &mut State, value: &str, _| {
+                s.tag = (value != "全部分类").then(|| value.to_string());
+                s.category_open = false;
+            })
+            .build(k, layer),
+    )
 }
 
 fn asset_row(s: &State, skin: &Skin, k: &Kit, i: usize) -> El {
@@ -218,8 +240,8 @@ fn composer(s: &State, skin: &Skin, k: &Kit) -> El {
 
     let mut generate = el()
         .key("generate")
-        .h(26.0)
-        .grow(1.0)
+        .h(28.0)
+        .px(16.0)
         .center()
         .radius(7.0)
         .role("button")
@@ -237,8 +259,8 @@ fn composer(s: &State, skin: &Skin, k: &Kit) -> El {
 
     let mut batch = el()
         .key("batch")
-        .h(26.0)
-        .grow(1.0)
+        .h(28.0)
+        .px(14.0)
         .center()
         .radius(7.0)
         .role("button")
@@ -253,43 +275,50 @@ fn composer(s: &State, skin: &Skin, k: &Kit) -> El {
     col()
         .key("composer")
         .w_full()
+        .max_w(560.0)
         .gap(8.0)
-        .px(12.0)
-        .py(10.0)
+        .py(14.0)
         .child(
             text_input(&s.subject, k.ty.ui_compact)
                 .key("subject")
                 .label("物件描述")
-                .placeholder("例如 a rusty water can", c.faint)
+                .placeholder("一行一个，例如 a rusty water can", c.faint)
                 .color(c.text)
-                .h(54.0)
-                .padding(7.0)
-                .radius(7.0)
-                .fill(c.panel)
-                .border(1.0, c.line)
+                .h(56.0)
+                .padding(8.0)
+                .radius(8.0)
+                .fill(c.chip)
                 .on_edit(|s: &mut State| &mut s.subject)
                 .on_submit(|s: &mut State, _| s.subject.insert("\n")),
         )
-        .child(row().w_full().gap(6.0).child(generate).child(batch))
-        .child(size_chips(s, skin, k))
-        .child(status_text(s, skin, k))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(size_chips(s, skin, k))
+                .child(spacer())
+                .child(status_text(s, skin, k))
+                .child(batch)
+                .child(generate),
+        )
 }
 
 fn size_chips(s: &State, skin: &Skin, k: &Kit) -> El {
-    let mut row = row().key("sizes").w_full().gap(4.0).center_y();
+    let mut row = row().key("sizes").gap(2.0).center_y().radius(7.0).padding(2.0).fill(skin.chip);
     for size in core::SIZES {
         let active = s.size == size;
         row = row.child(
             el()
                 .key(format!("size-{size}"))
                 .h(22.0)
-                .grow(1.0)
+                .px(10.0)
                 .center()
                 .radius(6.0)
                 .role("button")
                 .focusable(true)
                 .label(format!("{size} px"))
-                .fill(if active { skin.accent_soft } else { skin.chip })
+                .fill(if active { skin.panel } else { Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 } })
                 .child(
                     text(size.to_string())
                         .font(if active { k.ty.small_medium } else { k.ty.small })
@@ -357,6 +386,15 @@ fn center_panel(s: &State, skin: &Skin, k: &Kit) -> El {
         } else {
             candidates(s, skin, k)
         })
+        .child(el().w_full().h(1.0).fill(skin.line))
+        .child(
+            row()
+                .key("composer-row")
+                .w_full()
+                .px(20.0)
+                .center()
+                .child(composer(s, skin, k)),
+        )
 }
 
 fn zoom_chips(s: &State, skin: &Skin, k: &Kit) -> El {
@@ -510,6 +548,32 @@ fn right_panel(s: &State, skin: &Skin, k: &Kit) -> El {
                     .gap(6.0)
                     .child(text("动效").font(k.ty.small).color(skin.faint))
                     .child(animation_chips(asset, skin, k)),
+            )
+            .child(el().w_full().h(1.0).fill(skin.line))
+            .child(
+                col()
+                    .gap(6.0)
+                    .child(text("分类").font(k.ty.small).color(skin.faint))
+                    .child(
+                        row()
+                            .key("tag-box")
+                            .w_full()
+                            .h(28.0)
+                            .px(8.0)
+                            .center_y()
+                            .radius(6.0)
+                            .fill(skin.chip)
+                            .child(
+                                text_input(&s.tag_input, k.ty.ui_compact)
+                                    .key("tags")
+                                    .label("分类")
+                                    .placeholder("逗号分隔，回车保存", skin.faint)
+                                    .color(skin.text)
+                                    .grow(1.0)
+                                    .on_edit(|s: &mut State| &mut s.tag_input)
+                                    .on_submit(|s: &mut State, _| crate::save_tags(s)),
+                            ),
+                    ),
             ),
         None => col().child(text("没有选中素材").font(k.ty.small).color(skin.faint)),
     };
@@ -534,6 +598,7 @@ fn right_panel(s: &State, skin: &Skin, k: &Kit) -> El {
         .child(
             col()
                 .w_full()
+                .gap(6.0)
                 .padding(14.0)
                 .child(
                     el()
@@ -548,6 +613,24 @@ fn right_panel(s: &State, skin: &Skin, k: &Kit) -> El {
                         .fill(skin.accent)
                         .child(text("导出到 Godot").font(k.ty.ui_compact).color(rgb(0xff, 0xff, 0xff)))
                         .on_press(|s: &mut State| crate::export_to_godot(s)),
+                )
+                .child(
+                    el()
+                        .key("delete")
+                        .w_full()
+                        .h(26.0)
+                        .center()
+                        .radius(7.0)
+                        .role("button")
+                        .focusable(true)
+                        .label("移到废纸篓")
+                        .fill(skin.chip)
+                        .child(
+                            text("移到废纸篓")
+                                .font(k.ty.ui_compact)
+                                .color(rgb(0xc0, 0x39, 0x2b)),
+                        )
+                        .on_press(|s: &mut State| crate::delete_selected(s)),
                 ),
         )
 }

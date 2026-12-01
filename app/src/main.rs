@@ -294,7 +294,7 @@ fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
             s.status = if failed == 0 {
                 Status::Done(format!("批量完成：{ok} 张已存进素材库"))
             } else {
-                Status::Error(format!("批量完成：{ok} 张成功，{failed} 张失败"))
+                Status::Error(format!("批量完成：{ok} 张已存，{failed} 张没存（分数太低或出错）"))
             };
         }
     }

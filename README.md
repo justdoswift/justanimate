@@ -43,7 +43,8 @@ SDXL base 1.0 和 [pixel-art-xl](https://huggingface.co/nerijs/pixel-art-xl) LoR
 curl -s http://127.0.0.1:8188/system_stats | head -c 60
 
 # 2. 打开界面：输入描述点「生成」出 4 个候选挑一张；
-#    一行一个描述点「批量生成」，每个主题自动取最优直接存库
+#    一行一个描述点「批量生成」，每个主题自动取最优存库，
+#    最高分低于 0.6 说明这批全废，不存，会提示重跑
 cargo run --manifest-path app/Cargo.toml
 
 # 3. 已经有图了？直接跑后处理
@@ -169,6 +170,7 @@ scripts/install-app.sh          # 打 release，套 Info.plist，装进 /Applica
 
 - 自动打分能压掉“网格 / 多物件”和“整个画框没抠干净”（前景占比 > 0.6），但认不出小面积的底板——
   单张生成时人挑一下；批量是自动取最优，遇到小底板需要回头单独重跑。
+  批量的最高分低于 0.6 时不存，直接标出来建议重跑。
 - 动效只有程序化形变；真动作目前只有走路一条链路（Blender 重定向 → 8 帧），需要本机装 Blender 和 RigAnything，攻击/跳跃还没有动作源。
 - 只做单物件：没有 tileset（无缝拼接）、没有 UI 九宫格、没有场景背景。
 - 32×32 对细节多的物件偏小，64×64 更稳。

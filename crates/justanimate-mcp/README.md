@@ -7,7 +7,7 @@
 | 工具 | 作用 |
 |---|---|
 | `generate_sprite` | 调 ComfyUI 出 N 个候选，抠图、裁切、缩到指定尺寸并打分；返回每张的图片、分数和落盘路径 |
-| `generate_batch` | 一批描述，每个取分最高的直接存进素材库 |
+| `generate_batch` | 一批描述，每个取分最高的存进素材库；最高分低于 0.6 不存，标出来建议重跑 |
 | `save_sprite` | 把选中的候选存进素材库（`<slug>_64.png`） |
 | `list_sprites` | 列出素材库 |
 | `set_animation` | 给素材设动效：`bob` / `pulse` / `flicker` / `none`，写进旁边的 `.anim` |

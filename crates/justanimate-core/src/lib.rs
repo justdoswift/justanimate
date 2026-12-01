@@ -18,6 +18,8 @@ pub const SPRITE_SIZE: u32 = 64;
 pub const SIZES: [u32; 3] = [32, 64, 128];
 /// 默认一次出几个候选
 pub const CANDIDATES: u32 = 4;
+/// 批量里最高分低于这个值就不存：说明这批候选全废，存进去只会污染素材库。
+pub const MIN_BATCH_SCORE: f32 = 0.6;
 
 /// 一张处理好的候选。
 pub struct Candidate {
@@ -180,6 +182,17 @@ pub fn run_batch(
                     .map(|(i, _)| i)
                     .unwrap_or(0);
                 let score = candidates[best].score;
+                if score < MIN_BATCH_SCORE {
+                    out.push(BatchOutcome {
+                        subject: subject.clone(),
+                        saved: None,
+                        score,
+                        error: Some(format!(
+                            "最高分 {score:.2} 低于 {MIN_BATCH_SCORE:.1}，没有存，建议重跑"
+                        )),
+                    });
+                    continue;
+                }
                 match save(dir, &slugify(subject), size, &candidates[best].image) {
                     Ok(path) => out.push(BatchOutcome { subject: subject.clone(), saved: Some(path), score, error: None }),
                     Err(err) => out.push(BatchOutcome { subject: subject.clone(), saved: None, score, error: Some(err) }),

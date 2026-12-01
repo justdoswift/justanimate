@@ -208,7 +208,8 @@ impl Justanimate {
     }
 
     #[tool(
-        description = "批量生成：每个描述出 N 个候选，取分最高的直接存进素材库（<slug>_<size>.png）。\
+        description = "批量生成：每个描述出 N 个候选，取分最高的存进素材库（<slug>_<size>.png）。\
+最高分低于 0.6 说明这批候选全废，不存、在结果里标出来建议重跑。\
 适合一次做一批素材；要精挑单个物件用 generate_sprite。"
     )]
     async fn generate_batch(
@@ -237,7 +238,7 @@ impl Justanimate {
 
         let failed = outcomes.iter().filter(|o| o.saved.is_none()).count();
         let mut lines = vec![format!(
-            "批量完成：{} 张成功，{} 张失败（每张 {}px）",
+            "批量完成：{} 张成功，{} 张没存（每张 {}px）",
             outcomes.len() - failed,
             failed,
             size
@@ -245,7 +246,7 @@ impl Justanimate {
         for outcome in &outcomes {
             match (&outcome.saved, &outcome.error) {
                 (Some(path), _) => lines.push(format!("- {}  score {:.2}  {}", outcome.subject, outcome.score, path.display())),
-                (None, Some(err)) => lines.push(format!("- {}  FAILED: {err}", outcome.subject)),
+                (None, Some(err)) => lines.push(format!("- {}  {}", outcome.subject, err)),
                 (None, None) => lines.push(format!("- {}  FAILED", outcome.subject)),
             }
         }

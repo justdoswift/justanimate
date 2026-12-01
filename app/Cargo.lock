@@ -174,7 +174,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "justanimate-core",
@@ -182,6 +182,7 @@ dependencies = [
  "justanimate-export",
  "justanimate-pixel",
  "rune",
+ "rune-kit",
 ]
 
 [[package]]
@@ -1720,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "justanimate-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "justanimate-engine",
@@ -1729,7 +1730,7 @@ dependencies = [
 
 [[package]]
 name = "justanimate-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde_json",
  "ureq",
@@ -1737,14 +1738,14 @@ dependencies = [
 
 [[package]]
 name = "justanimate-export"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
 ]
 
 [[package]]
 name = "justanimate-pixel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "image",
  "objc2 0.6.5",
@@ -3203,6 +3204,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-highlights"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=8705dbea5c4a9adfd65772ea768e14fc0dda45ef#8705dbea5c4a9adfd65772ea768e14fc0dda45ef"
+dependencies = [
+ "unicode-ident",
+ "wasmparser",
+]
+
+[[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=8705dbea5c4a9adfd65772ea768e14fc0dda45ef#8705dbea5c4a9adfd65772ea768e14fc0dda45ef"
@@ -3218,6 +3228,18 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=8705dbea5c4a9adfd65772ea768e14fc0dda45ef#8705dbea5c4a9adfd65772ea768e14fc0dda45ef"
+dependencies = [
+ "icu_normalizer",
+ "rune",
+ "rune-highlights",
+ "rune-motion",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -4282,6 +4304,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.245.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f08c9adee0428b7bddf3890fc27e015ac4b761cc608c822667102b8bfd6995e"
+dependencies = [
+ "bitflags 2.13.2",
+ "indexmap",
 ]
 
 [[package]]

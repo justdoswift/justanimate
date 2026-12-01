@@ -1,6 +1,6 @@
 [package]
 name = "justanimate-core"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "流水线编排：出图 → 抠图裁切 → 缩放量化，界面和 MCP 共用"
 

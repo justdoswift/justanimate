@@ -413,7 +413,8 @@ pub fn export_to_godot(s: &mut State) {
     }
 }
 
-/// 素材目录。开发时从仓库根或 `app/` 启动都能找到。
+/// 素材目录。开发时从仓库根或 `app/` 启动都能找到；装成 `.app` 从 Finder 启动时没有工作目录，
+/// 就用用户目录下的素材库（安装时把那里指到仓库的 `output/sprites`）。
 fn sprites_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("JUSTANIMATE_SPRITES") {
         return PathBuf::from(dir);
@@ -424,7 +425,8 @@ fn sprites_dir() -> PathBuf {
             return path;
         }
     }
-    PathBuf::from("output/sprites")
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(home).join("Library/Application Support/justanimate/sprites")
 }
 
 /// 快照场景：没有真生成时也能看到候选区长什么样（`--scene candidates`）。

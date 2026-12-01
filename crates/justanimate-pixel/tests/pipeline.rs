@@ -143,6 +143,20 @@ fn score_penalises_sheet_like_candidates() {
 }
 
 #[test]
+fn score_penalises_unmatted_background() {
+    // 抠图没去掉白底：前景铺满画框、轮廓是个方块，但包围盒没到 0.9，
+    // 只靠旧的 bbox 规则会拿到满分。
+    let plate = pixel::Metrics { purity: 1.0, dropped: 0, fg: 0.74, bbox_cov: 0.76, instances: 1 };
+    let object = pixel::Metrics { purity: 1.0, dropped: 0, fg: 0.23, bbox_cov: 0.25, instances: 1 };
+    assert!(
+        pixel::score(&plate) < 0.3,
+        "白底没抠掉的方块要被打低分，实际 {}",
+        pixel::score(&plate)
+    );
+    assert!(pixel::score(&object) > 0.9, "正常单物件不该被这条规则误伤");
+}
+
+#[test]
 fn cutout_removes_background_but_keeps_enclosed_same_color() {
     // 白底上一个深色方块，方块内部再挖一块白（面积小，不该被当背景删掉）
     let mut img = rgba(40, 40);

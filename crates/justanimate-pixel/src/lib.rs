@@ -84,11 +84,16 @@ fn metrics(img: &RgbaImage, purity: f32, dropped: usize, instances: usize) -> Me
     Metrics { purity, dropped, fg: fg as f32 / canvas, bbox_cov, instances }
 }
 
-/// 候选打分：纯度为主，扣掉铺满画布（网格/面板）和过小（放大后糊）的情况。
+/// 候选打分：纯度为主，扣掉铺满画布（网格/面板）、底板没抠掉、过小（放大后糊）的情况。
 pub fn score(m: &Metrics) -> f32 {
     let mut s = m.purity;
     if m.bbox_cov > 0.9 {
         s *= 0.2;
+    }
+    // 前景几乎铺满画框：抠图没去掉白底或底板，剩下的是个方块，不是物件轮廓。
+    // 正常单物件的前景占比在 0.25 上下，0.6 以上只可能是没抠干净。
+    if m.fg > 0.6 {
+        s *= 0.15;
     }
     if m.bbox_cov < 0.15 {
         s *= 0.6;

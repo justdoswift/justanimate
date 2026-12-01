@@ -3,6 +3,7 @@
 /.venv/
 /output/
 /.amp/
+/.oil-ui/
 .DS_Store
 __pycache__/
 *.pyc

@@ -171,18 +171,23 @@ pub fn trim(img: &RgbaImage, margin: u32) -> RgbaImage {
 /// 缩放比的倒数），所以非整数倍缩放时边界像素的权重和纯面积法不同。这里照它的
 /// 语义实现，保证与 `scripts/pixelate.py` 的输出可直接对照。
 pub fn box_resize(img: &RgbaImage, size: u32) -> RgbaImage {
+    box_resize_to(img, size, size)
+}
+
+/// 同上，但目标宽高可以不同。
+pub fn box_resize_to(img: &RgbaImage, out_w: u32, out_h: u32) -> RgbaImage {
     let (w, h) = img.dimensions();
-    let mut out = RgbaImage::new(size, size);
-    let sx = w as f64 / size as f64;
-    let sy = h as f64 / size as f64;
+    let mut out = RgbaImage::new(out_w, out_h);
+    let sx = w as f64 / out_w as f64;
+    let sy = h as f64 / out_h as f64;
     let support_x = 0.5 * sx.max(1.0);
     let support_y = 0.5 * sy.max(1.0);
 
-    for oy in 0..size {
+    for oy in 0..out_h {
         let cy = (oy as f64 + 0.5) * sy;
         let y0 = ((cy - support_y + 0.5) as i64).max(0) as u32;
         let y1 = ((cy + support_y + 0.5) as i64).min(h as i64) as u32;
-        for ox in 0..size {
+        for ox in 0..out_w {
             let cx = (ox as f64 + 0.5) * sx;
             let x0 = ((cx - support_x + 0.5) as i64).max(0) as u32;
             let x1 = ((cx + support_x + 0.5) as i64).min(w as i64) as u32;

@@ -1,6 +1,6 @@
 [package]
 name = "app"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 
 [features]
@@ -8,6 +8,7 @@ hot = ["rune/hot"]
 
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "8705dbea5c4a9adfd65772ea768e14fc0dda45ef" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "8705dbea5c4a9adfd65772ea768e14fc0dda45ef" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 justanimate-pixel = { path = "../crates/justanimate-pixel" }
 justanimate-engine = { path = "../crates/justanimate-engine" }

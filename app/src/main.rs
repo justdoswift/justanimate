@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use justanimate_core as core;
 use rune::{AppSpec, Latest, Pixels, TextEdit, Tx, Waker};
+use rune_kit::shell::PaneState;
 
 pub const COMFY_URL: &str = "http://127.0.0.1:8188";
 
@@ -37,6 +38,70 @@ pub struct Candidate {
     pub image: image::RgbaImage,
     pub pixels: Pixels,
     pub score: f32,
+}
+
+/// 画布的缩放档位。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Zoom {
+    /// 按画布大小取整数倍
+    Fit,
+    /// 1:1
+    Actual,
+    /// 400%
+    Four,
+}
+
+impl Zoom {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Zoom::Fit => "适应",
+            Zoom::Actual => "100%",
+            Zoom::Four => "400%",
+        }
+    }
+
+    pub fn key(&self) -> &'static str {
+        match self {
+            Zoom::Fit => "fit",
+            Zoom::Actual => "100",
+            Zoom::Four => "400",
+        }
+    }
+}
+
+/// 侧边栏的筛选条件。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Animated,
+    Size(u32),
+}
+
+impl Filter {
+    pub fn label(&self) -> String {
+        match self {
+            Filter::All => "全部素材".to_string(),
+            Filter::Animated => "带动效".to_string(),
+            Filter::Size(size) => format!("{size} px"),
+        }
+    }
+
+    pub fn matches(&self, asset: &Asset) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Animated => asset.animation.is_some(),
+            Filter::Size(size) => asset.size == *size,
+        }
+    }
+
+    /// 界面上的元素 key，供脚本和测试定位。
+    pub fn key(&self) -> String {
+        match self {
+            Filter::All => "all".to_string(),
+            Filter::Animated => "animated".to_string(),
+            Filter::Size(size) => size.to_string(),
+        }
+    }
 }
 
 pub enum Status {
@@ -82,6 +147,14 @@ pub struct State {
     pub dir: PathBuf,
     pub assets: Vec<Asset>,
     pub selected: usize,
+    /// 侧边栏选中的筛选条件
+    pub filter: Filter,
+    /// 工具栏搜索框
+    pub search: TextEdit,
+    /// 侧边栏的宽度与开合
+    pub sidebar: PaneState,
+    /// 画布缩放
+    pub zoom: Zoom,
     /// 多行输入：一行一个物件描述
     pub subject: TextEdit,
     /// 当前成品尺寸
@@ -111,6 +184,10 @@ impl State {
             dir: dir.to_path_buf(),
             assets: load_assets(dir),
             selected: 0,
+            filter: Filter::All,
+            search: TextEdit::new(""),
+            sidebar: PaneState::default(),
+            zoom: Zoom::Fit,
             subject: TextEdit::new(""),
             size: core::SPRITE_SIZE,
             status: Status::Idle,
@@ -465,7 +542,7 @@ fn main() {
             ("candidates", with_candidates as fn(&mut State)),
             ("batch", with_batch as fn(&mut State)),
         ],
-        ..AppSpec::new("justanimate", (900.0, 660.0), State::default, view::view)
+        ..AppSpec::new("justanimate", (1040.0, 720.0), State::default, view::view)
     };
     spec.setup = Some(|s: &mut State, waker: Waker| {
         s.latest.set_waker(waker.clone());
@@ -516,10 +593,10 @@ mod tests {
 
         let mut rt = Runtime::new(state, view::view, (900.0, 660.0), Env { system_dark: true, scale: 2.0 });
         rt.frame(0.0);
-        assert!(rt.find("asset-0").is_some());
-        assert!(rt.find("asset-1").is_some());
+        assert!(rt.find("card-0").is_some());
+        assert!(rt.find("card-1").is_some());
 
-        let (x, y) = rt.find("asset-1").unwrap();
+        let (x, y) = rt.find("card-1").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         for _ in 0..6 {
@@ -597,14 +674,11 @@ mod tests {
         assert_eq!(rt.state.assets[0].frames.len(), 8, "横条要切成 8 帧");
         assert_eq!(rt.state.assets[0].frame(0).size(), (16, 16));
 
-        // 五个 chip 得都排在一行里、不越出窗口
-        let mut xs = Vec::new();
+        // 五个 chip 都在检查器里、不越出窗口（检查器窄，分两行排）
         for key in ["anim-none", "anim-bob", "anim-pulse", "anim-flicker", "anim-strip"] {
-            let (x, _) = rt.find(key).unwrap_or_else(|| panic!("{key} 不在布局里"));
-            assert!(x > 0.0 && x < 900.0, "{key} 跑到窗口外了：x={x}");
-            xs.push(x);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} 不在布局里"));
+            assert!(x > 0.0 && x < 900.0 && y > 0.0 && y < 660.0, "{key} 跑到窗口外了：{x},{y}");
         }
-        assert!(xs.windows(2).all(|w| w[0] < w[1]), "chip 顺序乱了：{xs:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

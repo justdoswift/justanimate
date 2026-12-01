@@ -55,6 +55,16 @@ AI 出图(512²) → 裁掉模型画的画框 → Vision 前景分割 → 只留
 - **打分**：`purity`（最大连通块占比）× 画布占比修正。整张网格图的包围盒会铺满画布，直接判低分。
 - **Vision 的实例数**是判断"网格图"的硬信号：单物件是 1，网格图是 4–6。
 
+## 动画帧（Blender）
+
+```bash
+blender -b --factory-startup --python scripts/blender/retarget_walk.py -- \
+    character_rig.glb walk_source.glb /tmp/walk --view side --frames 8
+```
+
+把动作源（Mixamo 系，带 `walk` 动作）重定向到 RigAnything 产出的骨架上，无头渲染 8 帧 512² 透明底。
+对齐交给 Rust 的 `ja-frames` 做跨帧对齐（脚底锚点 + 并集画布），Python 这边不做重复实现。
+
 ## 已知限制
 
 - 32×32 对细节多的物件偏小，图形会糊成一团；64×64 更稳。

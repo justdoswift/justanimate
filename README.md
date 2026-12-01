@@ -85,6 +85,32 @@ amp mcp add justanimate --env JUSTANIMATE_SPRITES=$PWD/output/sprites -- $PWD/ta
 
 第 0 帧就是原图，所以循环接得上，静态预览也不会跳。
 
+## 逐帧动画（Blender 重定向）
+
+走路这类真动作不走扩散模型，走「骨架 + 重定向」：RigAnything 给角色图打骨架，Mixamo 系动作重定向上去，
+Blender 无头渲染成帧，`ja-frames` 做跨帧对齐和像素化。
+
+```sh
+# 1. 给角色打骨架（RigAnything 的 Mac 移植见 docs/riganything-mac-port.md）
+# 2. 重定向 + 渲染 8 帧：512²、透明底、正交相机
+blender -b --factory-startup --python scripts/blender/retarget_walk.py -- \
+    character_rig.glb walk_source.glb /tmp/walk --view side --frames 8
+# 3. 对齐 + 像素化，出 8 帧横条
+cargo run -p justanimate-pixel --bin ja-frames -- output/sprites/walk_64.png /tmp/walk_0[0-7].png --size 64
+```
+
+对齐是这一步的关键：每帧各自裁切居中，动画就抖。`ja-frames` 用「所有帧内容的并集 + 脚底中点锚点」，
+统一缩放后落到同一张画布上——实测 8 帧脚底基线全部锁在同一行，帧间只剩姿势变化。
+
+![走路 8 帧](docs/walk-strip.png)
+
+三个踩过的坑：
+
+- **位移增量只在骨架空间算**（`delta = pose.matrix @ rest.matrix_local⁻¹`），且只取朝向、位置沿用当前值。
+  设完整矩阵会把子骨拽离父骨，网格炸成一根线。
+- **采样要覆盖整个循环**（`cycle = f1 - f0 + 1`，末帧与首帧等价），按 `(f1-f0)//n` 步进会只采半个循环，接不上。
+- **走路用侧视**。腿是前后摆的，正面机位剪影几乎不变，看着像没动。
+
 ## Godot 产物
 
 界面右上点「导出到 Godot」（写进 `output/godot/`），或让 AI 调 MCP 的 `export_godot`。
@@ -124,10 +150,9 @@ PLAN.md                设计与取舍
 
 - 自动打分只认得出“网格 / 多物件”，认不出“物件后面多了一块底板”——单张生成时人挑一下；
   批量是自动取最优，遇到底板需要回头单独重跑。
-- 动效只有程序化形变，**做不了走路/攻击这类真正的逐帧动画**——那需要手工画帧，或者一个能保持帧间一致性的模型。
+- 动效只有程序化形变；真动作目前只有走路一条链路（Blender 重定向 → 8 帧），需要本机装 Blender 和 RigAnything，攻击/跳跃还没有动作源。
 - 只做单物件：没有 tileset（无缝拼接）、没有 UI 九宫格、没有场景背景。
 - 32×32 对细节多的物件偏小，64×64 更稳。
-- 只处理静态单物件：没有动画、没有 Aseprite 往返、没有批量队列。
 - ComfyUI 是外部依赖，本项目不启动它。
 
 ## License

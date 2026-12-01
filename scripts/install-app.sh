@@ -14,6 +14,9 @@ cargo build --release --manifest-path "$root/app/Cargo.toml"
 rm -rf "$dest"
 mkdir -p "$dest/Contents/MacOS" "$dest/Contents/Resources"
 cp "$root/app/target/release/app" "$dest/Contents/MacOS/justanimate"
+if [ -f "$root/app/icon.icns" ]; then
+  cp "$root/app/icon.icns" "$dest/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "$dest/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -25,6 +28,7 @@ cat > "$dest/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.justdoswift.justanimate</string>
   <key>CFBundleExecutable</key><string>justanimate</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>

@@ -148,9 +148,22 @@ crates/
   justanimate-export   Godot 产物：atlas / .import / AtlasTexture
   justanimate-mcp      MCP 服务器（stdio）
 app/                   Rune 桌面界面（独立包，pin 了 rune 的 [patch.crates-io]）
-scripts/               Python 对照实现
+  icons/               图标用的四张素材（流水线真跑出来的 64px 产物）
+scripts/               Python 对照实现 + Blender 重定向 + 打包脚本
 PLAN.md                设计与取舍
 ```
+
+## 安装到本机
+
+```sh
+scripts/install-app.sh          # 打 release，套 Info.plist，装进 /Applications
+```
+
+版本号取 `app/Cargo.toml`。从 Finder 启动时没有工作目录，素材库落在
+`~/Library/Application Support/justanimate/sprites`，安装脚本会把那里软链到仓库的 `output/sprites`。
+
+图标用 `scripts/make-icon.py` 生成：默认取 `app/icons/` 里第一张素材铺满画幅，
+`--atlas` 则拼成 2×2 图集。改完重新跑安装脚本即可。
 
 ## 现状与限制
 

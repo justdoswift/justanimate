@@ -134,12 +134,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .role("button")
                 .focusable(true)
                 .label(asset.name.clone())
-                .on_press(move |s: &mut State| s.selected = i)
+                .on_press(move |s: &mut State| s.select(i))
                 .child(
                     el()
                         .key(format!("thumb-{i}"))
                         .size(40.0, 40.0)
-                        .pixels(&asset.pixels)
+                        .pixels(asset.frame(0))
                         .image_filter(ImageFilter::Nearest),
                 )
                 .child(
@@ -220,7 +220,7 @@ fn library_pane(s: &State, t: tok::Theme) -> El {
                         .size(320.0, 320.0)
                         .radius(10.0)
                         .fill(t.card)
-                        .pixels(&asset.pixels)
+                        .pixels(asset.frame(s.preview_frame))
                         .image_filter(ImageFilter::Nearest),
                 )
                 .child(text(asset.name.clone()).font(type_::BODY).color(t.text))

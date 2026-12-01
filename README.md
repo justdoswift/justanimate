@@ -87,6 +87,9 @@ amp mcp add justanimate --env JUSTANIMATE_SPRITES=$PWD/output/sprites -- $PWD/ta
 前三种第 0 帧就是原图，所以循环接得上，静态预览也不会跳。`strip` 的帧数要和横条图对得上：
 点「逐帧」时按「宽 / 高」推出来，`set_animation` 会校验，对不上直接报错。
 
+选中带动效的素材，预览就按导出用的帧率（8 fps）循环播放，看到的就是进游戏后的样子。
+静态素材不排帧，窗口照旧闲着不重画。
+
 ## 逐帧动画（Blender 重定向）
 
 走路这类真动作不走扩散模型，走「骨架 + 重定向」：RigAnything 给角色图打骨架，Mixamo 系动作重定向上去，

@@ -17,11 +17,19 @@ pub struct Asset {
     /// 从文件名还原的显示名，例如 "a rusty water can"
     pub name: String,
     pub path: PathBuf,
-    pub pixels: Pixels,
+    /// 全部帧：静态素材只有一张，带动效的是循环帧，横条图是切开的每一格
+    pub frames: Vec<Pixels>,
     /// sprite 边长（像素）
     pub size: u32,
     /// 动效配置，来自旁边的 `.anim`
     pub animation: Option<core::Animation>,
+}
+
+impl Asset {
+    /// 第 `index` 帧；越界就取最后一帧。
+    pub fn frame(&self, index: usize) -> &Pixels {
+        &self.frames[index.min(self.frames.len().saturating_sub(1))]
+    }
 }
 
 /// 一张刚生成的候选：原始 sprite（存盘用）+ 显示句柄 + 打分。
@@ -82,6 +90,10 @@ pub struct State {
     pub candidates: Vec<Candidate>,
     pub picked: usize,
     pub progress: Arc<Mutex<Progress>>,
+    /// 预览正在显示第几帧
+    pub preview_frame: usize,
+    /// 预览下一帧该换的时刻（窗口时钟，秒）
+    preview_due: f64,
     seq: u64,
     waker: Option<Waker>,
     latest: Latest<(u64, Job)>,
@@ -105,10 +117,43 @@ impl State {
             candidates: Vec::new(),
             picked: 0,
             progress: Arc::new(Mutex::new(Progress::default())),
+            preview_frame: 0,
+            preview_due: 0.0,
             seq: 0,
             waker: None,
             latest: Latest::default(),
         }
+    }
+
+    /// 选中第 `index` 个素材，预览从第 0 帧重来。
+    pub fn select(&mut self, index: usize) {
+        self.selected = index;
+        self.preview_frame = 0;
+        self.preview_due = 0.0;
+    }
+
+    /// 预览播放：选中带动效的素材时按导出的帧率走帧，返回这一拍有没有换帧。
+    ///
+    /// 用 `wake_at` 排下一拍，而不是每帧都重画——静态素材不排，窗口就真的闲着。
+    fn advance_preview(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let frames = self.assets.get(self.selected).map_or(0, |a| a.frames.len());
+        if frames < 2 {
+            self.preview_frame = 0;
+            self.preview_due = 0.0;
+            return false;
+        }
+        let step = 1.0 / f64::from(justanimate_export::ANIM_SPEED);
+        let mut advanced = false;
+        // due 为 0 表示还没排过：先停一拍再走，别一选中就跳到第 1 帧
+        if self.preview_due <= 0.0 {
+            self.preview_due = clock + step;
+        } else if clock >= self.preview_due {
+            self.preview_frame = (self.preview_frame + 1) % frames;
+            self.preview_due = clock + step;
+            advanced = true;
+        }
+        tx.wake_at(self.preview_due);
+        advanced
     }
 
     /// 输入框里的非空行。
@@ -129,17 +174,16 @@ fn load_assets(dir: &Path) -> Vec<Asset> {
         .filter_map(|sprite| {
             let img = image::open(&sprite.path).ok()?.to_rgba8();
             let animation = core::read_animation(&sprite.path);
-            // 横条图在列表和预览里只显示第一帧，不然整张会被压扁
-            let shown = match animation {
-                Some(core::Animation::Strip(count)) => {
-                    core::split_strip(&img, count).into_iter().next().unwrap_or(img)
-                }
-                _ => img,
-            };
-            let (w, h) = shown.dimensions();
-            let pixels = Pixels::new();
-            pixels.set(w, h, shown.into_raw());
-            Some(Asset { name: sprite.name, path: sprite.path, pixels, size: sprite.size, animation })
+            let frames = core::frames_of(&img, animation)
+                .into_iter()
+                .map(|frame| {
+                    let pixels = Pixels::new();
+                    let (w, h) = frame.dimensions();
+                    pixels.set(w, h, frame.into_raw());
+                    pixels
+                })
+                .collect();
+            Some(Asset { name: sprite.name, path: sprite.path, frames, size: sprite.size, animation })
         })
         .collect()
 }
@@ -216,10 +260,11 @@ pub fn generate_batch(s: &mut State) {
 }
 
 /// 后台结果落地：建 Pixels 只能在界面线程做，所以这里才创建。
-fn poll(s: &mut State, _t: f64, _tx: &mut Tx) -> bool {
-    let Some((id, job)) = s.latest.take() else { return false };
+fn poll(s: &mut State, t: f64, tx: &mut Tx) -> bool {
+    let advanced = s.advance_preview(t, tx);
+    let Some((id, job)) = s.latest.take() else { return advanced };
     if id != s.seq {
-        return false;
+        return advanced;
     }
     match job {
         Job::Candidates(Ok(list)) => {
@@ -268,7 +313,8 @@ pub fn save_picked(s: &mut State) {
     match core::save(&s.dir, &slug, size, &candidate.image) {
         Ok(path) => {
             s.assets = load_assets(&s.dir);
-            s.selected = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            let index = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            s.select(index);
             s.candidates.clear();
             s.status = Status::Done(format!("已保存 {}", path.file_name().unwrap_or_default().to_string_lossy()));
         }
@@ -292,7 +338,8 @@ pub fn set_animation(s: &mut State, motion: Option<core::Motion>) {
     match core::write_animation(&path, animation) {
         Ok(()) => {
             s.assets = load_assets(&s.dir);
-            s.selected = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            let index = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            s.select(index);
             s.status = Status::Done(match animation {
                 Some(animation) => format!("已设置动效：{}", animation.label()),
                 None => "已恢复静态".to_string(),
@@ -326,7 +373,8 @@ pub fn set_strip_animation(s: &mut State) {
     match core::write_animation(&path, Some(core::Animation::strip(frames))) {
         Ok(()) => {
             s.assets = load_assets(&s.dir);
-            s.selected = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            let index = s.assets.iter().position(|a| a.path == path).unwrap_or(0);
+            s.select(index);
             s.status = Status::Done(format!("已设置动效：逐帧 {frames} 帧"));
         }
         Err(err) => s.status = Status::Error(err),
@@ -391,7 +439,7 @@ fn with_candidates(s: &mut State) {
         .enumerate()
         .map(|(i, asset)| Candidate {
             image: image::RgbaImage::new(64, 64),
-            pixels: asset.pixels.clone(),
+            pixels: asset.frame(0).clone(),
             score: scores[i],
         })
         .collect();
@@ -543,8 +591,9 @@ mod tests {
             std::fs::read_to_string(dir.join("walk_16.anim")).unwrap(),
             "strip 8\n"
         );
-        // 预览只显示第一帧，不会被压扁
-        assert_eq!(rt.state.assets[0].pixels.size(), (16, 16));
+        // 预览从第 0 帧开始，整张横条不会被压扁
+        assert_eq!(rt.state.assets[0].frames.len(), 8, "横条要切成 8 帧");
+        assert_eq!(rt.state.assets[0].frame(0).size(), (16, 16));
 
         // 五个 chip 得都排在一行里、不越出窗口
         let mut xs = Vec::new();
@@ -556,6 +605,45 @@ mod tests {
         assert!(xs.windows(2).all(|w| w[0] < w[1]), "chip 顺序乱了：{xs:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_plays_the_frames_at_the_export_frame_rate() {
+        let dir = temp_dir("play");
+        write_strip(&dir, "walk_16.png", 8, 16);
+        std::fs::write(dir.join("walk_16.anim"), "strip 8\n").unwrap();
+
+        let mut rt = Runtime::new(State::load(&dir), view::view, (900.0, 660.0), Env { system_dark: true, scale: 2.0 });
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        assert_eq!(rt.state.preview_frame, 0);
+
+        // 导出是 8 fps，所以 1/8 秒换一帧
+        let step = 1.0 / f64::from(justanimate_export::ANIM_SPEED);
+        rt.frame(step);
+        assert_eq!(rt.state.preview_frame, 1, "一拍之后该到第 1 帧");
+        rt.frame(step);
+        assert_eq!(rt.state.preview_frame, 2);
+        // 不到一拍不换帧
+        rt.frame(step * 0.4);
+        assert_eq!(rt.state.preview_frame, 2);
+        // 转满一圈回到第 0 帧
+        for _ in 0..6 {
+            rt.frame(step);
+        }
+        assert_eq!(rt.state.preview_frame, 0, "8 帧循环");
+
+        // 静态素材不该要求重画
+        let still = temp_dir("still");
+        write_sprite(&still, "a_lantern_16.png", 16, [9, 9, 9, 255]);
+        let mut rt = Runtime::new(State::load(&still), view::view, (900.0, 660.0), Env { system_dark: true, scale: 2.0 });
+        rt.poll = Some(poll);
+        rt.frame(0.0);
+        rt.frame(1.0);
+        assert_eq!(rt.state.preview_frame, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&still);
     }
 
     #[test]

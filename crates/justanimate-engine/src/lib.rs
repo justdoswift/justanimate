@@ -46,7 +46,7 @@ pub fn workflow(prompt: &str, negative: &str, seed: u64, size: u32, count: u32) 
                 "negative": ["7", 0],
                 "latent_image": ["5", 0],
                 "seed": seed,
-                "steps": 25,
+                "steps": 18,
                 "cfg": 7.0,
                 "sampler_name": "dpmpp_2m",
                 "scheduler": "karras",

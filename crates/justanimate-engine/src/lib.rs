@@ -1,6 +1,7 @@
 //! 生图后端适配器。目前只有 ComfyUI（本地 HTTP）。
 //!
 //! 对应 `scripts/gen.py`：同一个节点图、同一套风格词。
+//! 模型是 Z-Image-Turbo（Apache-2.0，8 步、CFG 1），配像素风 LoRA。
 
 use std::time::Duration;
 
@@ -11,49 +12,61 @@ pub const STYLE: &str = "pixel art game sprite, {subject}, one single object, is
 full object in frame, simple flat shapes, minimal detail, thick dark outline, \
 plain solid white background, post-apocalyptic wasteland, muted palette";
 
-pub const NEGATIVE: &str = "blurry, smooth gradient, photo, 3d render, antialiasing, low contrast, \
-multiple objects, grid, sprite sheet, character sheet, collection, set, \
-text, watermark, scenery, background detail, shadow";
+/// Z-Image-Turbo 的文件名（Comfy-Org 打包版）。
+const UNET: &str = "z_image_turbo_bf16.safetensors";
+const CLIP: &str = "qwen_3_4b.safetensors";
+const VAE: &str = "ae.safetensors";
+/// 像素风 LoRA；触发词是 "Pixel art style."，风格词里已经有 pixel art
+const LORA: &str = "pixel_art_style_z_image_turbo.safetensors";
 
-const CKPT: &str = "sd_xl_base_1.0.safetensors";
-const LORA: &str = "pixel-art-xl.safetensors";
+/// 采样步数。turbo 模型 8 步就够，再多是浪费。
+const STEPS: u32 = 8;
 
-/// SDXL 的节点图。文本里已经含提示词，节点 id 与 ComfyUI 导出的习惯一致。
-pub fn workflow(prompt: &str, negative: &str, seed: u64, size: u32, count: u32) -> Value {
+/// Z-Image 的节点图。
+///
+/// CFG 是 1，负向分支实际不参与计算，所以负面提示词写什么都没用——
+/// 压掉网格/多物件只能靠正面描述写清楚。negative 按官方 workflow 用 ZeroOut 占位。
+pub fn workflow(prompt: &str, seed: u64, size: u32, count: u32) -> Value {
     json!({
-        "4": { "class_type": "CheckpointLoaderSimple", "inputs": { "ckpt_name": CKPT } },
-        "10": {
-            "class_type": "LoraLoader",
-            "inputs": {
-                "model": ["4", 0],
-                "clip": ["4", 1],
-                "lora_name": LORA,
-                "strength_model": 1.0,
-                "strength_clip": 1.0
-            }
+        "11": { "class_type": "UNETLoader", "inputs": { "unet_name": UNET, "weight_dtype": "default" } },
+        "12": {
+            "class_type": "CLIPLoader",
+            "inputs": { "clip_name": CLIP, "type": "lumina2", "device": "default" }
         },
-        "6": { "class_type": "CLIPTextEncode", "inputs": { "text": prompt, "clip": ["10", 1] } },
-        "7": { "class_type": "CLIPTextEncode", "inputs": { "text": negative, "clip": ["10", 1] } },
+        "13": { "class_type": "VAELoader", "inputs": { "vae_name": VAE } },
+        "14": {
+            "class_type": "ModelSamplingAuraFlow",
+            "inputs": { "model": ["11", 0], "shift": 3.0 }
+        },
+        "15": {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": { "model": ["14", 0], "lora_name": LORA, "strength_model": 1.0 }
+        },
+        "6": {
+            "class_type": "TextEncodeZImageOmni",
+            "inputs": { "clip": ["12", 0], "prompt": prompt, "auto_resize_images": true }
+        },
+        "7": { "class_type": "ConditioningZeroOut", "inputs": { "conditioning": ["6", 0] } },
         "5": {
-            "class_type": "EmptyLatentImage",
+            "class_type": "EmptySD3LatentImage",
             "inputs": { "width": size, "height": size, "batch_size": count }
         },
         "3": {
             "class_type": "KSampler",
             "inputs": {
-                "model": ["10", 0],
+                "model": ["15", 0],
                 "positive": ["6", 0],
                 "negative": ["7", 0],
                 "latent_image": ["5", 0],
                 "seed": seed,
-                "steps": 18,
-                "cfg": 7.0,
-                "sampler_name": "dpmpp_2m",
-                "scheduler": "karras",
+                "steps": STEPS,
+                "cfg": 1.0,
+                "sampler_name": "res_multistep",
+                "scheduler": "simple",
                 "denoise": 1.0
             }
         },
-        "8": { "class_type": "VAEDecode", "inputs": { "samples": ["3", 0], "vae": ["4", 2] } },
+        "8": { "class_type": "VAEDecode", "inputs": { "samples": ["3", 0], "vae": ["13", 0] } },
         "9": {
             "class_type": "SaveImage",
             "inputs": { "images": ["8", 0], "filename_prefix": "justanimate" }
@@ -71,14 +84,15 @@ impl ComfyClient {
     pub fn new(base: impl Into<String>) -> Self {
         Self {
             base: base.into().trim_end_matches('/').to_string(),
-            timeout: Duration::from_secs(300),
+            // Z-Image 出 1024² 单张约 5 分钟，4 张一批要留足
+            timeout: Duration::from_secs(60 * 30),
         }
     }
 
     /// 出 `count` 张图，返回每张的 PNG 字节。
     pub fn generate(&self, subject: &str, seed: u64, size: u32, count: u32) -> Result<Vec<Vec<u8>>, String> {
         let prompt = STYLE.replace("{subject}", subject);
-        let body = json!({ "prompt": workflow(&prompt, NEGATIVE, seed, size, count) });
+        let body = json!({ "prompt": workflow(&prompt, seed, size, count) });
 
         let reply: Value = ureq::post(&format!("{}/prompt", self.base))
             .send_json(body)
@@ -139,14 +153,25 @@ mod tests {
 
     #[test]
     fn workflow_substitutes_prompt_and_sizes() {
-        let w = workflow("pixel art, a can", NEGATIVE, 7, 512, 4);
-        assert_eq!(w["6"]["inputs"]["text"], "pixel art, a can");
-        assert_eq!(w["5"]["inputs"]["width"], 512);
+        let w = workflow("pixel art, a can", 7, 1024, 4);
+        assert_eq!(w["6"]["inputs"]["prompt"], "pixel art, a can");
+        assert_eq!(w["5"]["inputs"]["width"], 1024);
         assert_eq!(w["5"]["inputs"]["batch_size"], 4);
         assert_eq!(w["3"]["inputs"]["seed"], 7);
         // 提示词要真的进到采样器的正向输入里，而不是只挂在节点上
         assert_eq!(w["3"]["inputs"]["positive"][0], "6");
-        assert_eq!(w["3"]["inputs"]["model"][0], "10");
+        // 像素 LoRA 要接在模型链上
+        assert_eq!(w["3"]["inputs"]["model"][0], "15");
+        assert_eq!(w["15"]["inputs"]["model"][0], "14");
+    }
+
+    #[test]
+    fn turbo_settings_are_not_sdxl_leftovers() {
+        let w = workflow("x", 1, 1024, 1);
+        assert_eq!(w["3"]["inputs"]["steps"], 8, "turbo 只跑 8 步");
+        assert_eq!(w["3"]["inputs"]["cfg"], 1.0, "CFG 1，负向分支不参与");
+        assert_eq!(w["12"]["inputs"]["type"], "lumina2", "Z-Image 用 lumina2 的文本编码器");
+        assert_eq!(w["11"]["inputs"]["unet_name"], "z_image_turbo_bf16.safetensors");
     }
 
     #[test]

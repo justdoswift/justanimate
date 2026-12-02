@@ -36,7 +36,11 @@ MCP 工具：`generate_sprite`（出 N 个候选，返回图片和分数）、`g
 ## 快速开始
 
 前置：macOS（抠图用系统 Vision）、[ComfyUI](https://github.com/comfyanonymous/ComfyUI) 带
-SDXL base 1.0 和 [pixel-art-xl](https://huggingface.co/nerijs/pixel-art-xl) LoRA、Rust、[uv](https://docs.astral.sh/uv/)。
+[Z-Image-Turbo](https://huggingface.co/Comfy-Org/Z-Image-Turbo) 和
+[pixel-art LoRA](https://huggingface.co/tarn59/pixel_art_style_lora_z_image_turbo)、Rust、[uv](https://docs.astral.sh/uv/)。
+
+模型用 `scripts/fetch-verified.sh` 下，它会强制校验 SHA256（HF 的 LFS 大文件下坏过两次，
+文件大小对但内容不对，不校验会白白排查半天）。
 
 ```sh
 # 1. 确认 ComfyUI 在跑
@@ -61,12 +65,17 @@ amp mcp add justanimate --env JUSTANIMATE_SPRITES=$PWD/output/sprites -- $PWD/ta
 
 这些是踩过坑才定下来的，写在这里省得后来人重走：
 
-1. **缩放用面积平均（Pillow `BOX` 语义），不能用 NEAREST。** LoRA 出的“像素”在 512² 图里
-   每格 6–8px，NEAREST 从 380px 硬缩到 64px 等于随机抽样，出来全是噪点。
+1. **缩放用面积平均（Pillow `BOX` 语义），不能用 NEAREST。** LoRA 出的“像素”在源图里
+   每格 6–8px，NEAREST 硬缩到 64px 等于随机抽样，出来全是噪点。
 2. **抠图用 macOS Vision 的前景分割（`VNGenerateForegroundInstanceMaskRequest`），不是按颜色抠。**
    模型会画阴影、渐变、纯色底板，颜色法去不干净。非 macOS 会回退到颜色抠图。
-3. **一次出 4 个候选再打分。** SDXL 经常无视“单个物件”的提示词出整张网格；Vision 返回的
+3. **一次出 4 个候选再打分。** 模型仍可能无视“单个物件”出整张网格；Vision 返回的
    实例数是判断网格的硬信号，配合包围盒占比把网格和多物件压下去，人（或 AI）再从候选里挑。
+4. **模型用 Z-Image-Turbo，不用 SDXL。** 8 步、CFG 1，1024² 单张约 1–5 分钟。实测同样的提示词，
+   抠图 purity 1.00 / 单实例 / 评分 0.90，SDXL 那边是 0.66 / 2 个实例 / 0.66。代价是慢一倍。
+   **CFG 是 1，负面提示词不起作用**——想排除网格、多物件，只能靠正面描述写清楚。
+
+![SDXL 和 Z-Image 的同一提示词对比](docs/zimage-vs-sdxl.png)
 
 ## 动效
 

@@ -19,8 +19,10 @@ API = "http://127.0.0.1:8188"
 OUT = Path(__file__).resolve().parent.parent / "output"
 OUT.mkdir(exist_ok=True)
 
-CKPT = "sd_xl_base_1.0.safetensors"
-LORA = "pixel-art-xl.safetensors"
+UNET = "z_image_turbo_bf16.safetensors"
+CLIP = "qwen_3_4b.safetensors"
+VAE = "ae.safetensors"
+LORA = "pixel_art_style_z_image_turbo.safetensors"
 
 # 单物件、居中、纯色底、少细节 —— 后处理才能切得干净、缩得清楚。
 STYLE = (
@@ -28,45 +30,51 @@ STYLE = (
     "full object in frame, simple flat shapes, minimal detail, thick dark outline, "
     "plain solid white background, post-apocalyptic wasteland, muted palette"
 )
-NEGATIVE = (
-    "blurry, smooth gradient, photo, 3d render, antialiasing, low contrast, "
-    "multiple objects, grid, sprite sheet, character sheet, collection, set, "
-    "text, watermark, scenery, background detail, shadow"
-)
+# Z-Image 的 CFG 是 1，负向分支不参与计算，所以没有负面提示词——
+# 压掉网格/多物件只能靠 STYLE 里的正面描述写清楚。
 
 
-def workflow(prompt: str, negative: str, seed: int, size: int = 512, count: int = 1) -> dict:
+def workflow(prompt: str, seed: int, size: int = 1024, count: int = 1) -> dict:
     return {
-        "4": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CKPT}},
-        "10": {
-            "class_type": "LoraLoader",
-            "inputs": {
-                "model": ["4", 0],
-                "clip": ["4", 1],
-                "lora_name": LORA,
-                "strength_model": 1.0,
-                "strength_clip": 1.0,
-            },
+        "11": {"class_type": "UNETLoader", "inputs": {"unet_name": UNET, "weight_dtype": "default"}},
+        "12": {
+            "class_type": "CLIPLoader",
+            "inputs": {"clip_name": CLIP, "type": "lumina2", "device": "default"},
         },
-        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": prompt, "clip": ["10", 1]}},
-        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": negative, "clip": ["10", 1]}},
-        "5": {"class_type": "EmptyLatentImage", "inputs": {"width": size, "height": size, "batch_size": count}},
+        "13": {"class_type": "VAELoader", "inputs": {"vae_name": VAE}},
+        "14": {
+            "class_type": "ModelSamplingAuraFlow",
+            "inputs": {"model": ["11", 0], "shift": 3.0},
+        },
+        "15": {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": ["14", 0], "lora_name": LORA, "strength_model": 1.0},
+        },
+        "6": {
+            "class_type": "TextEncodeZImageOmni",
+            "inputs": {"clip": ["12", 0], "prompt": prompt, "auto_resize_images": True},
+        },
+        "7": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["6", 0]}},
+        "5": {
+            "class_type": "EmptySD3LatentImage",
+            "inputs": {"width": size, "height": size, "batch_size": count},
+        },
         "3": {
             "class_type": "KSampler",
             "inputs": {
-                "model": ["10", 0],
+                "model": ["15", 0],
                 "positive": ["6", 0],
                 "negative": ["7", 0],
                 "latent_image": ["5", 0],
                 "seed": seed,
-                "steps": 25,
-                "cfg": 7.0,
-                "sampler_name": "dpmpp_2m",
-                "scheduler": "karras",
+                "steps": 8,
+                "cfg": 1.0,
+                "sampler_name": "res_multistep",
+                "scheduler": "simple",
                 "denoise": 1.0,
             },
         },
-        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["4", 2]}},
+        "8": {"class_type": "VAEDecode", "inputs": {"samples": ["3", 0], "vae": ["13", 0]}},
         "9": {
             "class_type": "SaveImage",
             "inputs": {"images": ["8", 0], "filename_prefix": "justanimate"},
@@ -90,7 +98,7 @@ def get(path: str) -> dict:
 def generate(subject: str, seed: int, size: int = 512, count: int = 1) -> list[Path]:
     """出一批图，返回落盘路径。"""
     prompt = STYLE.format(subject=subject)
-    resp = post("/prompt", {"prompt": workflow(prompt, NEGATIVE, seed, size, count)})
+    resp = post("/prompt", {"prompt": workflow(prompt, seed, size, count)})
     pid = resp["prompt_id"]
     print(f"prompt_id={pid} seed={seed} count={count}")
 
@@ -117,7 +125,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("subject", help="物件描述，例如 'a rusty water can'")
     ap.add_argument("--seed", type=int, default=None)
-    ap.add_argument("--size", type=int, default=512)
+    ap.add_argument("--size", type=int, default=1024)
     ap.add_argument("--count", type=int, default=1)
     args = ap.parse_args()
 

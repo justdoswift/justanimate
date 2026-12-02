@@ -11,8 +11,8 @@ pub use justanimate_pixel::{
     DEFAULT_FRAMES, Metrics, Motion, animate, score, split_strip,
 };
 
-/// 生成时的画布边长
-pub const GEN_SIZE: u32 = 512;
+/// 生成时的画布边长。Z-Image 在 1024² 上训练，出图比 512² 干净得多。
+pub const GEN_SIZE: u32 = 1024;
 /// 默认成品边长
 pub const SPRITE_SIZE: u32 = 64;
 /// 可选的成品边长

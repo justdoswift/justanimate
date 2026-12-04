@@ -66,12 +66,21 @@ impl Server {
         self.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }));
         self.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }));
         let tools = self.recv();
-        tools["result"]["tools"]
-            .as_array()
-            .expect("tools 应该是数组")
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_string())
-            .collect()
+        let tools = tools["result"]["tools"].as_array().expect("tools 应该是数组");
+
+        // 四个 hint 必须都是布尔值：缺一个，OpenAI 目录就会拒收这个服务器。
+        for tool in tools {
+            let name = tool["name"].as_str().unwrap();
+            for hint in ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] {
+                assert!(
+                    tool["annotations"][hint].is_boolean(),
+                    "{name} 少了 {hint}：{}",
+                    tool["annotations"]
+                );
+            }
+        }
+
+        tools.iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     }
 
     fn call(&mut self, id: u32, name: &str, arguments: Value) -> String {

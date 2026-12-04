@@ -129,7 +129,16 @@ impl Justanimate {
         Self { config, tool_router: Self::tool_router() }
     }
 
-    #[tool(description = "列出素材库里已有的 sprite：名称和文件路径")]
+    #[tool(
+        description = "列出素材库里已有的 sprite：名称和文件路径",
+        annotations(
+            title = "列出素材",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn list_sprites(&self) -> Result<CallToolResult, ErrorData> {
         let items = justanimate_core::list(&self.config.sprites);
         if items.is_empty() {
@@ -147,7 +156,14 @@ impl Justanimate {
 
     #[tool(
         description = "用本地 ComfyUI 生成像素素材：出 N 个候选，自动抠图、裁切、缩到 64 并打分，\
-返回候选图片和落盘路径。挑好之后用 save_sprite 存进素材库。需要 ComfyUI 在跑。"
+返回候选图片和落盘路径。挑好之后用 save_sprite 存进素材库。需要 ComfyUI 在跑。",
+        annotations(
+            title = "生成候选",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
     )]
     async fn generate_sprite(
         &self,
@@ -210,7 +226,14 @@ impl Justanimate {
     #[tool(
         description = "批量生成：每个描述出 N 个候选，取分最高的存进素材库（<slug>_<size>.png）。\
 最高分低于 0.6 说明这批候选全废，不存、在结果里标出来建议重跑。\
-适合一次做一批素材；要精挑单个物件用 generate_sprite。"
+适合一次做一批素材；要精挑单个物件用 generate_sprite。",
+        annotations(
+            title = "批量生成",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = true
+        )
     )]
     async fn generate_batch(
         &self,
@@ -253,7 +276,16 @@ impl Justanimate {
         Ok(CallToolResult::success(vec![text(lines.join("\n"))]))
     }
 
-    #[tool(description = "把 generate_sprite 选中的候选存进素材库（<slug>_<size>.png，尺寸取自图片）")]
+    #[tool(
+        description = "把 generate_sprite 选中的候选存进素材库（<slug>_<size>.png，尺寸取自图片）",
+        annotations(
+            title = "存入素材库",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
     async fn save_sprite(&self, Parameters(args): Parameters<SaveArgs>) -> Result<CallToolResult, ErrorData> {
         let source = PathBuf::from(args.candidate.trim());
         let image = match image::open(&source) {
@@ -289,7 +321,14 @@ impl Justanimate {
     #[tool(
         description = "给素材设置动效：bob（上下浮动，角色待机）/ pulse（呼吸缩放，拾取物）/ \
 flicker（亮度闪烁，火光灯光）/ strip（横条图逐帧，例如 ja-frames 拼的走路）/ none（恢复静态）。\
-配置写进素材旁边的 .anim，导出时生效。"
+配置写进素材旁边的 .anim，导出时生效。",
+        annotations(
+            title = "设置动效",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn set_animation(
         &self,
@@ -336,7 +375,14 @@ flicker（亮度闪烁，火光灯光）/ strip（横条图逐帧，例如 ja-fr
 
     #[tool(
         description = "把整个素材库导出到 Godot：atlas.png + .import + 每张一个资源\
-（静态是 AtlasTexture，带动效的是 SpriteFrames）"
+（静态是 AtlasTexture，带动效的是 SpriteFrames）",
+        annotations(
+            title = "导出 Godot",
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
     )]
     async fn export_godot(&self, Parameters(args): Parameters<ExportArgs>) -> Result<CallToolResult, ErrorData> {
         let items: Vec<justanimate_export::Item> = justanimate_core::list(&self.config.sprites)
